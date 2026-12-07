@@ -15,3 +15,4 @@ class OrganismResponse(BaseSchema):
     take_first_transcript_only: bool
     public: bool
     groups: list[GroupResponse]
+    taxonomy: dict[str, str] = {}
