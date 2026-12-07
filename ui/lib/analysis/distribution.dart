@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:geneweb/analysis/analysis_result.dart';
 
@@ -49,31 +51,53 @@ class Distribution {
     required this.color,
   });
 
+  /// Number of buckets covering the interval <[min]; [max]). The last bucket
+  /// may be shorter when the interval is not a multiple of [bucketSize].
+  int get _bucketCount => ((max - min) / bucketSize).ceil();
+
+  /// Position of the [result] relative to [alignMarker] (or to the sequence
+  /// start), `null` when the gene has no such marker.
+  num? relativePosition(AnalysisResult result) {
+    final offset = alignMarker == null ? 0 : result.gene.markers[alignMarker];
+    if (offset == null) return null;
+    return result.position - offset;
+  }
+
+  /// Whether the [result] lies in the analysed interval <[min]; [max]).
+  bool contains(AnalysisResult result) {
+    final position = relativePosition(result);
+    return position != null && position >= min && position < max;
+  }
+
   /// Returns the distribution as a list of [DistributionDataPoint]
   List<DistributionDataPoint>? get dataPoints {
     if (_counts == null || _genes == null) return null;
     return [
-      for (var i = 0; i < (max - min) ~/ bucketSize; i++)
+      for (var i = 0; i < _bucketCount; i++)
         DistributionDataPoint(
           min: min + i * bucketSize,
-          max: min + (i + 1) * bucketSize,
+          max: math.min(min + (i + 1) * bucketSize, max),
           count: _counts![i] ?? 0,
-          percent: (_counts![i] ?? 0) / _totalCount,
+          percent: _totalCount == 0 ? 0.0 : (_counts![i] ?? 0) / _totalCount,
           genes: _genes![i] ?? {},
-          genesPercent: (_genes![i]?.length ?? 0) / _totalGenesCount,
+          genesPercent: _totalGenesCount == 0
+              ? 0.0
+              : (_genes![i]?.length ?? 0) / _totalGenesCount,
         ),
     ];
   }
 
-  /// Calculates the distribution from the list of [results]
-  void run(List<AnalysisResult> results, int totalGenesCount) {
+  /// Calculates the distribution from the list of [results].
+  ///
+  /// Only results inside the analysed interval are counted, so the totals
+  /// (motifs, genes with motif) and the percentages describe exactly the
+  /// interval the user asked for.
+  void run(List<AnalysisResult> allResults, int totalGenesCount) {
+    final results = allResults.where(contains).toList();
     Map<int, int> counts = {};
     Map<int, Set<String>> geneCounts = {};
     for (final result in results) {
-      final position = result.position - (alignMarker != null ? result.gene.markers[alignMarker]! : 0);
-      if (position < min || position > max) {
-        continue;
-      }
+      final position = relativePosition(result)!;
       final intervalIndex = (position - min) ~/ bucketSize;
       counts[intervalIndex] = (counts[intervalIndex] ?? 0) + 1;
       if (geneCounts[intervalIndex] == null) {

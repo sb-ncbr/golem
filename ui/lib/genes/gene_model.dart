@@ -432,7 +432,9 @@ class GeneModel extends ChangeNotifier {
     notifyListeners();
 
     final Set<String>? intersectingGeneIds =
-        matchWhenAll ? _identifyIntersectingGenes(sourceGenes!, motifs) : null;
+        matchWhenAll
+            ? _identifyIntersectingGenes(sourceGenes!, motifs, analysisOptions)
+            : null;
 
     for (final motif in motifs) {
       for (final key in stageSelection!.selectedStages) {
@@ -503,8 +505,10 @@ class GeneModel extends ChangeNotifier {
     return color;
   }
 
+  /// Genes in which EVERY motif has at least one match inside the analysed
+  /// interval (not just anywhere in the sequence).
   Set<String> _identifyIntersectingGenes(
-      GeneList genesList, List<Motif> motifs) {
+      GeneList genesList, List<Motif> motifs, AnalysisOptions options) {
     List<Gene> candidates = genesList.genes;
 
     for (final motif in motifs) {
@@ -521,7 +525,7 @@ class GeneModel extends ChangeNotifier {
       for (final gene in candidates) {
         bool matched = false;
         for (final pattern in patterns) {
-          if (pattern.hasMatch(gene.data)) {
+          if (_hasMatchInInterval(gene, pattern, options)) {
             matched = true;
             break;
           }
@@ -535,6 +539,19 @@ class GeneModel extends ChangeNotifier {
     }
 
     return candidates.map((c) => c.geneId).toSet();
+  }
+
+  bool _hasMatchInInterval(
+      Gene gene, RegExp pattern, AnalysisOptions options) {
+    final offset =
+        options.alignMarker == null ? 0 : gene.markers[options.alignMarker];
+    if (offset == null) return false;
+    for (final match in pattern.allMatches(gene.data)) {
+      // same midpoint definition as AnalysisSeries uses
+      final position = match.start + (match.end - match.start) ~/ 2 - offset;
+      if (position >= options.min && position < options.max) return true;
+    }
+    return false;
   }
 }
 

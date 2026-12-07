@@ -121,7 +121,12 @@ class AnalysisSeries {
       alignMarker: alignMarker,
       name: name,
       color: color,
-    )..run(results, geneList.genes.length);
+    );
+
+    /// keep only the matches inside the analysed interval, so that counts,
+    /// drill-down and exports all describe the same interval
+    results = results.where(distribution.contains).toList();
+    distribution.run(results, geneList.genes.length);
 
     return AnalysisSeries._(
       geneList: geneList,

@@ -1,8 +1,12 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:geneweb/analysis/analysis_series.dart';
 import 'package:geneweb/genes/gene_model.dart';
+import 'package:geneweb/output/drill_down_export.dart';
+import 'package:geneweb/utilities/download.dart';
 import 'package:collection/collection.dart';
+import 'package:sanitize_filename/sanitize_filename.dart';
 
 /// Widget that builds the drill down view
 class DrillDownView extends StatefulWidget {
@@ -54,33 +58,91 @@ class _DrillDownViewState extends State<DrillDownView> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Wrap(
-          crossAxisAlignment: WrapCrossAlignment.center,
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            TextButton(
-              onPressed: _running || patterns.isEmpty ? null : () => _handleBreadCrumb(null),
-              child: const Text('Motif drill down'),
-            ),
-            for (final pattern in patterns) ...[
-              const Text('>'),
-              TextButton(
-                onPressed: _running ? null : () => _handleBreadCrumb(pattern),
-                child: Text(pattern),
+            Expanded(
+              child: Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  TextButton(
+                    onPressed: _running || patterns.isEmpty ? null : () => _handleBreadCrumb(null),
+                    child: const Text('Motif drill down'),
+                  ),
+                  for (final pattern in patterns) ...[
+                    const Text('>'),
+                    TextButton(
+                      onPressed: _running ? null : () => _handleBreadCrumb(pattern),
+                      child: Text(pattern),
+                    ),
+                  ]
+                ],
               ),
-            ]
+            ),
+            if ((_results?.isNotEmpty ?? false) && !_running) ..._buildExportButtons(),
           ],
         ),
         Expanded(
             child: _running
                 ? const Center(child: CircularProgressIndicator())
                 : (_results?.length ?? 0) > 0
-                    ? ListView.builder(
-                        itemBuilder: _itemBuilder,
-                        itemCount: _results?.length ?? 0,
+                    // SelectionArea: patterns and counts can be selected and copied
+                    ? SelectionArea(
+                        child: ListView.builder(
+                          itemBuilder: _itemBuilder,
+                          itemCount: _results?.length ?? 0,
+                        ),
                       )
                     : const Text('Selected pattern cannot be drilled down any further')),
       ],
     );
+  }
+
+  DrillDownExport _export() => DrillDownExport(
+        seriesName: widget.name ?? '',
+        path: patterns,
+        results: _results ?? [],
+      );
+
+  String _exportBaseName() {
+    final series = widget.name ?? 'series';
+    final suffix = patterns.isEmpty ? '' : '_${patterns.last}';
+    return sanitizeFilename('${series}_drilldown$suffix');
+  }
+
+  List<Widget> _buildExportButtons() {
+    return [
+      IconButton(
+        tooltip: 'Copy table (paste into a spreadsheet)',
+        icon: const Icon(Icons.copy, size: 18),
+        onPressed: _handleCopy,
+      ),
+      IconButton(
+        tooltip: 'Export table as CSV',
+        icon: const Icon(Icons.download, size: 18),
+        onPressed: _handleExportCsv,
+      ),
+      IconButton(
+        tooltip: 'Export table as Excel',
+        icon: const Icon(Icons.table_chart_outlined, size: 18),
+        onPressed: _handleExportExcel,
+      ),
+    ];
+  }
+
+  Future<void> _handleCopy() async {
+    final messenger = ScaffoldMessenger.of(context);
+    await Clipboard.setData(ClipboardData(text: _export().toTsv()));
+    messenger.showSnackBar(
+        SnackBar(content: Text('Copied ${_results?.length ?? 0} rows.')));
+  }
+
+  void _handleExportCsv() {
+    downloadFile(_export().toCsvBytes(), 'text/csv;charset=utf-8', '${_exportBaseName()}.csv');
+  }
+
+  Future<void> _handleExportExcel() async {
+    await _export().toExcel().save(fileName: '${_exportBaseName()}.xlsx');
   }
 
   Widget _itemBuilder(BuildContext context, int index) {

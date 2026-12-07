@@ -12,6 +12,10 @@ import 'package:geneweb/genes/gene_list.dart';
 import 'package:geneweb/genes/gene_model.dart';
 import 'package:provider/provider.dart';
 
+/// Groups with more organisms than this are shown as a searchable list
+/// instead of tiles (the public group always stays as tiles).
+const int kMaxOrganismTiles = 12;
+
 /// Widget shown just below the panel headline
 class SourceSubtitle extends StatelessWidget {
   const SourceSubtitle({super.key});
@@ -118,6 +122,10 @@ class _SourcePanelState extends State<SourcePanel> {
                               organisms: group.value,
                               title: group.key,
                               showTitle: organismGroups.length != 1,
+                              // public organisms (and small groups) stay as
+                              // tiles, big private groups get a searchable list
+                              useSearchList: group.key != 'public' &&
+                                  group.value.length > kMaxOrganismTiles,
                               onPickOrganism: _handlePickOrganism,
                             ),
                         ]);
@@ -421,6 +429,7 @@ class _OrganismGroup extends StatelessWidget {
   final List<Organism> organisms;
   final String title;
   final bool showTitle;
+  final bool useSearchList;
   final Function(Organism) onPickOrganism;
 
   const _OrganismGroup({
@@ -428,6 +437,7 @@ class _OrganismGroup extends StatelessWidget {
     required this.onPickOrganism,
     this.title = '',
     this.showTitle = true,
+    this.useSearchList = false,
   });
 
   @override
@@ -438,18 +448,111 @@ class _OrganismGroup extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (showTitle) Text(title, style: textTheme.titleSmall),
-        Wrap(
-          spacing: 8.0,
-          runSpacing: 8.0,
-          children: [
-            ...organisms.map(
-              (organism) => _OrganismCard(
-                  organism: organism,
-                  onSelected: () => onPickOrganism(organism)),
-            )
-          ],
-        ),
+        if (useSearchList)
+          _OrganismSearchField(
+              organisms: organisms, onPickOrganism: onPickOrganism)
+        else
+          Wrap(
+            spacing: 8.0,
+            runSpacing: 8.0,
+            children: [
+              ...organisms.map(
+                (organism) => _OrganismCard(
+                    organism: organism,
+                    onSelected: () => onPickOrganism(organism)),
+              )
+            ],
+          ),
       ],
+    );
+  }
+}
+
+/// Dropdown with search for groups that contain many organisms.
+///
+/// Shows the whole (sorted) list when focused and narrows it while typing:
+/// an organism matches when its name, or any word of its name, starts with
+/// the typed text ("thal" finds "Arabidopsis thaliana").
+class _OrganismSearchField extends StatelessWidget {
+  final List<Organism> organisms;
+  final Function(Organism) onPickOrganism;
+
+  const _OrganismSearchField({
+    required this.organisms,
+    required this.onPickOrganism,
+  });
+
+  static String _label(Organism o) =>
+      (o.description ?? '').isEmpty ? o.name : '${o.name} (${o.description})';
+
+  static bool _matches(Organism o, String query) {
+    final q = query.trim().toLowerCase();
+    if (q.isEmpty) return true;
+    final words = '${o.name} ${o.description ?? ''}'
+        .toLowerCase()
+        .split(RegExp(r'[\s,()_]+'));
+    return o.name.toLowerCase().startsWith(q) ||
+        words.any((w) => w.startsWith(q));
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    return SizedBox(
+      width: 420,
+      child: Autocomplete<Organism>(
+        displayStringForOption: _label,
+        optionsBuilder: (value) =>
+            organisms.where((o) => _matches(o, value.text)),
+        onSelected: onPickOrganism,
+        fieldViewBuilder: (context, controller, focusNode, onSubmitted) {
+          return TextField(
+            controller: controller,
+            focusNode: focusNode,
+            onSubmitted: (_) => onSubmitted(),
+            decoration: InputDecoration(
+              labelText: 'Search organism (${organisms.length})',
+              helperText: 'Type the first letters of the name',
+              prefixIcon: const Icon(Icons.search),
+              suffixIcon: const Icon(Icons.arrow_drop_down),
+            ),
+          );
+        },
+        optionsViewBuilder: (context, onSelected, options) {
+          return Align(
+            alignment: Alignment.topLeft,
+            child: Material(
+              elevation: 4,
+              borderRadius: BorderRadius.circular(8),
+              child: ConstrainedBox(
+                constraints:
+                    const BoxConstraints(maxHeight: 320, maxWidth: 420),
+                child: ListView.builder(
+                  padding: EdgeInsets.zero,
+                  shrinkWrap: true,
+                  itemCount: options.length,
+                  itemBuilder: (context, index) {
+                    final organism = options.elementAt(index);
+                    return ListTile(
+                      dense: true,
+                      title: Text(organism.name,
+                          style: textTheme.bodyMedium!
+                              .copyWith(fontStyle: FontStyle.italic)),
+                      subtitle: (organism.description ?? '').isEmpty
+                          ? null
+                          : Text(organism.description!),
+                      trailing: organism.public
+                          ? null
+                          : const Icon(Icons.lock, size: 14),
+                      onTap: () => onSelected(organism),
+                    );
+                  },
+                ),
+              ),
+            ),
+          );
+        },
+      ),
     );
   }
 }
