@@ -75,6 +75,7 @@ class _AnalysisOptionsPanelState extends State<AnalysisOptionsPanel> {
   Widget build(BuildContext context) {
     final isSignedIn = context.select<GeneModel, bool>((model) => model.isSignedIn);
     final markers = context.select<GeneModel, List<String>>((model) => model.alignMarkers);
+    final minLength = context.select<GeneModel, int?>((model) => model.minSequenceLength);
         
     markers.sort();
 
@@ -133,7 +134,11 @@ class _AnalysisOptionsPanelState extends State<AnalysisOptionsPanel> {
                     controller: _maxController,
                     decoration: InputDecoration(
                         labelText: 'Genomic interval Max [bp]',
-                        helperText: _intervalHelper),
+                        helperText: _maxHelper(minLength),
+                        helperMaxLines: 4,
+                        helperStyle: _exceedsSequences(minLength)
+                            ? TextStyle(color: Theme.of(context).colorScheme.error)
+                            : null),
                     keyboardType: TextInputType.number,
                     onChanged: (value) {
                       setState(() => _max = (int.tryParse(_maxController.text) ?? 0));
@@ -179,6 +184,16 @@ class _AnalysisOptionsPanelState extends State<AnalysisOptionsPanel> {
   int? get _limit => _alignMarker == null ? null : AnalysisOptions.maxMarkerDistance;
 
   String get _markerName => _alignMarker?.toUpperCase() ?? 'sequence start';
+
+  /// Mapping to the sequence start has no fixed limit, but the sequences of
+  /// different genes may be of different lengths: beyond the shortest one,
+  /// fewer genes take part and the curve is no longer comparable.
+  bool _exceedsSequences(int? minLength) =>
+      _alignMarker == null && minLength != null && _max > minLength;
+
+  String _maxHelper(int? minLength) => _exceedsSequences(minLength)
+      ? 'The shortest sequence has $minLength bp. Beyond it fewer genes are compared, so the curve is not comparable along its whole length.'
+      : _intervalHelper;
 
   String get _intervalHelper => _limit == null
       ? 'Relative to $_markerName'

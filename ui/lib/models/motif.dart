@@ -172,7 +172,9 @@ class Motif {
       case 'Y':
         return {'C', 'T'};
       case 'N':
-        return supportedNucleotides;
+        // every proper sub-code; `N` itself (would drill down to the very same
+        // pattern) and `U` (never present in the data) are left out
+        return supportedNucleotides.difference({'N', 'U'});
       case 'W':
         return {'A', 'T'};
       case 'S':

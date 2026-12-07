@@ -20,6 +20,13 @@ class _ResultSeriesListState extends State<ResultSeriesList> {
   Widget build(BuildContext context) {
     final colorScheme = Theme.of(context).colorScheme;
     final analyses = context.select<GeneModel, List<AnalysisSeries>>((model) => model.analyses);
+    if (_selected != null && !analyses.any((a) => a.name == _selected)) {
+      // the selected series was removed (e.g. a variant curve)
+      _selected = null;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onSelected(null);
+      });
+    }
     return ReorderableListView(
       onReorder: (oldIndex, newIndex) => _handleReorder(context, oldIndex, newIndex),
       children: [
@@ -28,6 +35,9 @@ class _ResultSeriesListState extends State<ResultSeriesList> {
             key: Key(analysis.name),
             onTap: () => _handleSelected(analysis.name),
             dense: true,
+            // variants of a series are indented below it
+            contentPadding: EdgeInsets.only(
+                left: analysis.isVariant ? 40 : 16, right: 16),
             selected: analysis.name == _selected,
             selectedTileColor: colorScheme.primaryContainer,
             selectedColor: colorScheme.onPrimaryContainer,
@@ -45,7 +55,7 @@ class _ResultSeriesListState extends State<ResultSeriesList> {
                     )
                   : const Icon(Icons.visibility_off),
             ),
-            title: Text(analysis.name),
+            title: Text(analysis.isVariant ? '↳ ${analysis.variantPattern}' : analysis.name),
             subtitle: Text(
               '${analysis.distribution!.totalCount} motifs in ${analysis.distribution!.totalGenesWithMotifCount} genes (of ${analysis.distribution!.totalGenesCount} genes)',
             ),

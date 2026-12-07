@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
@@ -17,9 +18,20 @@ import 'package:geneweb/genes/stages_data.dart';
 import 'package:geneweb/genes/tpm_data.dart';
 import 'package:geneweb/utilities/color.dart';
 import 'package:geneweb/utilities/list.dart';
+import 'package:geneweb/utilities/motif_color_store.dart';
+import 'package:geneweb/utilities/palette.dart';
 import 'package:geneweb/utilities/stages.dart';
 import 'package:provider/provider.dart';
 import 'package:universal_file/universal_file.dart';
+
+/// What the colors of the curves express.
+enum SeriesColorMode {
+  /// Every developmental stage has its own color (default)
+  stage,
+
+  /// Every motif has its own color, stages of a motif are shades of it
+  motif,
+}
 
 class LoadingState {
   String? message;
@@ -154,6 +166,140 @@ class GeneModel extends ChangeNotifier {
 
   GeneModel();
 
+  /// Most variants of one series that can be plotted at once
+  static const maxVariantsPerSeries = 10;
+
+  SeriesColorMode _colorMode = SeriesColorMode.stage;
+
+  /// What the colors of the curves express
+  SeriesColorMode get colorMode => _colorMode;
+
+  /// Colors picked by the user for motifs (motif id -> ARGB), kept in the browser
+  late final Map<String, int> _motifColors = MotifColorStore.load();
+
+  void setColorMode(SeriesColorMode mode) {
+    if (_colorMode == mode) return;
+    _colorMode = mode;
+    _recolorAnalyses();
+    notifyListeners();
+  }
+
+  /// Color of the [motif] when coloring by motif: the one picked by the user
+  /// or a palette color assigned by the position among the selected motifs.
+  Color motifColor(Motif motif) {
+    final picked = _motifColors[motif.id];
+    if (picked != null) return Color(picked);
+    final index = motifs.indexWhere((m) => m.id == motif.id);
+    return Color(paletteColor(index < 0 ? 0 : index));
+  }
+
+  /// Sets the color of the [motif] (remembered in the browser) and recolors
+  /// its series.
+  void setMotifColor(Motif motif, Color color) {
+    _motifColors[motif.id] = color.toARGB32();
+    MotifColorStore.save(_motifColors);
+    _recolorAnalyses();
+    notifyListeners();
+  }
+
+  /// Color of a series for the current [colorMode].
+  Color _seriesColor({
+    required String? stageKey,
+    required int stageIndex,
+    required Motif motif,
+    required double tint,
+    required String name,
+  }) {
+    if (_colorMode == SeriesColorMode.motif) {
+      // stages of the same motif become progressively lighter shades
+      final shade = (stageIndex * 0.2).clamp(0.0, 0.6);
+      return ColorMixing.tint(motifColor(motif), shade + tint);
+    }
+    final base = sourceGenes?.colors.isNotEmpty == true
+        ? (sourceGenes!.colors[stageKey] ?? Colors.grey)
+        : _randomColorOf(name);
+    return ColorMixing.tint(base, tint);
+  }
+
+  /// Applies the current [colorMode] to the existing series. Variant series
+  /// keep their own colors; colors picked for a single series are replaced.
+  void _recolorAnalyses() {
+    analyses = [
+      for (final a in analyses)
+        if (a.isVariant || a.stageKey == null)
+          a
+        else
+          a.copyWith(
+              color: _seriesColor(
+                  stageKey: a.stageKey,
+                  stageIndex: a.stageIndex,
+                  motif: a.motif,
+                  tint: a.tint,
+                  name: a.name)),
+    ];
+  }
+
+  /// Patterns of the variants plotted for the series [parentName]
+  Set<String> variantPatterns(String? parentName) => {
+        for (final a in analyses)
+          if (parentName != null &&
+              a.variantOf == parentName &&
+              a.variantPattern != null)
+            a.variantPattern!,
+      };
+
+  /// Plots the curve of one motif [pattern] of [parent], or removes it when
+  /// it is already plotted. Returns `false` when the limit of
+  /// [maxVariantsPerSeries] prevented adding it.
+  bool toggleVariantSeries(AnalysisSeries parent, String pattern) {
+    final existing = analyses.firstWhereOrNull(
+        (a) => a.variantOf == parent.name && a.variantPattern == pattern);
+    if (existing != null) {
+      removeAnalysis(existing.name);
+      return true;
+    }
+    return addVariantSeries(parent, pattern);
+  }
+
+  /// Adds the curve of one motif [pattern] of [parent] right below it.
+  /// Returns `false` when it could not be added (limit reached).
+  bool addVariantSeries(AnalysisSeries parent, String pattern) {
+    final siblings = analyses.where((a) => a.variantOf == parent.name).toList();
+    if (siblings.any((a) => a.variantPattern == pattern)) return true;
+    if (siblings.length >= maxVariantsPerSeries) return false;
+    final parentIndex = analyses.indexWhere((a) => a.name == parent.name);
+    if (parentIndex < 0) return false;
+
+    final used = siblings.map((a) => a.color.toARGB32()).toSet();
+    final color = Color(kSeriesPalette.firstWhere((c) => !used.contains(c),
+        orElse: () => paletteColor(siblings.length)));
+    final variant = parent.variantSeries(pattern, color: color);
+
+    var insertAt = parentIndex + 1;
+    while (insertAt < analyses.length &&
+        analyses[insertAt].variantOf == parent.name) {
+      insertAt++;
+    }
+    analyses = [...analyses]..insert(insertAt, variant);
+    notifyListeners();
+    return true;
+  }
+
+  GeneList? _lengthsOf;
+  int? _minSequenceLength;
+
+  /// Length of the shortest source sequence, `null` when nothing is loaded
+  int? get minSequenceLength {
+    final genes = sourceGenes;
+    if (genes == null || genes.genes.isEmpty) return null;
+    if (!identical(_lengthsOf, genes)) {
+      _lengthsOf = genes;
+      _minSequenceLength =
+          genes.genes.map((g) => g.data.length).reduce(math.min);
+    }
+    return _minSequenceLength;
+  }
+
   static GeneModel of(BuildContext context) =>
       Provider.of<GeneModel>(context, listen: false);
 
@@ -219,12 +365,14 @@ class GeneModel extends ChangeNotifier {
   void setOptions(AnalysisOptions options) {
     analyses = [];
     analysisProgress = null;
-    analysisOptions = options;
+    analysisOptions = options.limitedToMarkerRange();
     notifyListeners();
   }
 
   void removeAnalysis(String name) {
-    analyses = analyses.where((a) => a.name != name).toList();
+    // variants of a removed series make no sense on their own
+    analyses =
+        analyses.where((a) => a.name != name && a.variantOf != name).toList();
     notifyListeners();
   }
 
@@ -460,10 +608,14 @@ class GeneModel extends ChangeNotifier {
 
           final name =
               '${key == kAllStages ? 'all' : key} - ${motif.name} - ${(percentile * 100).round()}th percentile';
-          final color = sourceGenes?.colors.isNotEmpty == true
-              ? (sourceGenes!.colors[key] ?? Colors.grey)
-              : _randomColorOf(name);
-          final tintedColor = ColorMixing.tint(color, i / groupedGenes.length);
+          final stageIndex = math.max(0, stageSelection!.selectedStages.indexOf(key));
+          final tint = i / groupedGenes.length;
+          final tintedColor = _seriesColor(
+              stageKey: key,
+              stageIndex: stageIndex,
+              motif: motif,
+              tint: tint,
+              name: name);
 
           final stroke = key == kAllStages ? 4 : sourceGenes?.stroke[key];
           removeAnalysis(name);
@@ -476,11 +628,12 @@ class GeneModel extends ChangeNotifier {
             'max': analysisOptions.max,
             'interval': analysisOptions.bucketSize,
             'alignMarker': analysisOptions.alignMarker,
-            'color': tintedColor.value,
+            'color': tintedColor.toARGB32(),
             'stroke': stroke,
             'allowedGeneIds': intersectingGeneIds
           });
-          analyses.add(analysis);
+          analyses.add(analysis.copyWith(
+              stageKey: key, stageIndex: stageIndex, tint: tint));
           iterations++;
           analysisProgress = iterations / totalIterations;
           notifyListeners();
@@ -543,13 +696,12 @@ class GeneModel extends ChangeNotifier {
 
   bool _hasMatchInInterval(
       Gene gene, RegExp pattern, AnalysisOptions options) {
-    final offset =
-        options.alignMarker == null ? 0 : gene.markers[options.alignMarker];
+    final offset = gene.alignOffset(options.alignMarker);
     if (offset == null) return false;
     for (final match in pattern.allMatches(gene.data)) {
       // same midpoint definition as AnalysisSeries uses
       final position = match.start + (match.end - match.start) ~/ 2 - offset;
-      if (position >= options.min && position < options.max) return true;
+      if (position >= options.min && position <= options.max) return true;
     }
     return false;
   }

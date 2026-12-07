@@ -1,99 +1,139 @@
 import 'dart:convert';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:excel/excel.dart';
-import 'package:geneweb/analysis/analysis_series.dart';
+import 'package:geneweb/output/drill_down_table.dart';
 
-/// Exports one level of the motif drill-down table (copy / CSV / Excel).
+/// Where the table goes.
+enum DrillDownExportFormat {
+  /// Excel workbook (.xlsx) - numbers stay numbers, columns are sized
+  excel,
+
+  /// Text file (.csv)
+  csv,
+
+  /// Tab separated text on the clipboard, pastes straight into a spreadsheet
+  copy,
+}
+
+/// How a CSV file (and the copied table) writes separators and numbers.
+///
+/// Spreadsheet programs read a CSV with the separators of the computer's
+/// region: with Czech settings Excel expects `;` between cells and a decimal
+/// comma, and shows a comma separated file in one column.
+enum CsvFlavour {
+  /// `;` between cells, decimal comma (Czech, Slovak, German, French, ...)
+  european,
+
+  /// `,` between cells, decimal point (English, ...)
+  international,
+}
+
+extension CsvFlavourSettings on CsvFlavour {
+  String get separator => this == CsvFlavour.european ? ';' : ',';
+
+  bool get decimalComma => this == CsvFlavour.european;
+}
+
+/// Languages that write the decimal comma (and so use `;` in CSV files).
+const _decimalCommaLanguages = {
+  'bg', 'cs', 'da', 'de', 'el', 'es', 'et', 'fi', 'fr', 'hr', 'hu', 'it', 'lt', //
+  'lv', 'nb', 'nl', 'no', 'pl', 'pt', 'ro', 'ru', 'sk', 'sl', 'sr', 'sv', 'tr',
+  'uk',
+};
+
+/// The CSV flavour that suits a user whose language is [languageCode].
+CsvFlavour defaultCsvFlavour(String languageCode) =>
+    _decimalCommaLanguages.contains(languageCode.toLowerCase())
+        ? CsvFlavour.european
+        : CsvFlavour.international;
+
+/// Writes an [ExportTable] as text (copy / CSV) or as an Excel workbook.
 class DrillDownExport {
-  /// Name of the series the drill-down belongs to
-  final String seriesName;
+  final ExportTable table;
 
-  /// Breadcrumb of the drill-down (empty = top level)
-  final List<String> path;
+  const DrillDownExport(this.table);
 
-  final List<DrillDownResult> results;
+  String _text(Object? value, {required bool decimalComma}) {
+    if (value == null) return '';
+    if (value is double) {
+      final text = value.toStringAsFixed(table.decimals);
+      return decimalComma ? text.replaceAll('.', ',') : text;
+    }
+    return value.toString();
+  }
 
-  DrillDownExport({
-    required this.seriesName,
-    required this.path,
-    required this.results,
-  });
+  /// Tab separated text - pastes straight into a spreadsheet. Pass
+  /// [decimalComma] when the spreadsheet uses the decimal comma, otherwise it
+  /// takes `12.35` for text.
+  String toTsv({bool decimalComma = false, bool includeHeader = true}) {
+    String cell(Object? v) => _text(v, decimalComma: decimalComma)
+        .replaceAll(RegExp(r'[\t\r\n]+'), ' ');
+    return [
+      if (includeHeader) table.header.map(cell).join('\t'),
+      for (final row in table.rows) row.map(cell).join('\t'),
+    ].join('\n');
+  }
 
-  static const _header = [
-    'Series',
-    'Parent pattern',
-    'Pattern',
-    'Count',
-    'Share of selection [%]',
-    'Share of all results [%]',
-  ];
-
-  String get _parent => path.isEmpty ? '' : path.last;
-
-  double? _percent(double? share) =>
-      share == null ? null : double.parse((share * 100).toStringAsFixed(2));
-
-  List<List<Object?>> get _rows => [
-        for (final r in results)
-          [
-            seriesName,
-            _parent,
-            r.pattern,
-            r.count,
-            _percent(r.share),
-            _percent(r.shareOfAll),
-          ],
-      ];
-
-  /// Tab separated text - pastes straight into a spreadsheet.
-  String toTsv() => [
-        _header.join('\t'),
-        for (final row in _rows) row.map((v) => v ?? '').join('\t'),
-      ].join('\n');
-
-  /// CSV as UTF-8 bytes with BOM so Excel opens it correctly.
-  Uint8List toCsvBytes() {
+  /// CSV as UTF-8 bytes. The BOM ([bom]) makes Excel read the file as UTF-8.
+  Uint8List toCsvBytes({
+    CsvFlavour flavour = CsvFlavour.international,
+    bool bom = true,
+    bool includeHeader = true,
+  }) {
+    final separator = flavour.separator;
     String cell(Object? v) {
-      final s = v?.toString() ?? '';
-      return s.contains(RegExp(r'[",\n\r]')) ? '"${s.replaceAll('"', '""')}"' : s;
+      final s = _text(v, decimalComma: flavour.decimalComma);
+      final needsQuotes = s.contains(separator) || s.contains(RegExp(r'["\n\r]'));
+      return needsQuotes ? '"${s.replaceAll('"', '""')}"' : s;
     }
 
     final text = [
-      _header.map(cell).join(','),
-      for (final row in _rows) row.map(cell).join(','),
+      if (includeHeader) table.header.map(cell).join(separator),
+      for (final row in table.rows) row.map(cell).join(separator),
     ].join('\r\n');
-    return Uint8List.fromList([0xEF, 0xBB, 0xBF, ...utf8.encode(text)]);
+    return Uint8List.fromList([if (bom) ...[0xEF, 0xBB, 0xBF], ...utf8.encode(text)]);
   }
 
-  /// Builds the Excel workbook (single sheet `drill_down`).
-  Excel toExcel() {
+  /// Builds the Excel workbook (a single sheet, [sheetName]).
+  Excel toExcel({String sheetName = 'drill_down', bool includeHeader = true}) {
     final excel = Excel.createExcel();
     final originalSheets = excel.sheets.keys.toList();
-    final sheet = excel['drill_down'];
+    final sheet = excel[sheetName];
     final headerStyle = CellStyle(
         backgroundColorHex: ExcelColor.fromHexString('FFDDFFDD'), bold: true);
 
-    sheet.appendRow([for (final h in _header) TextCellValue(h)]);
-    for (var c = 0; c < _header.length; c++) {
-      sheet
-          .cell(CellIndex.indexByColumnRow(columnIndex: c, rowIndex: 0))
-          .cellStyle = headerStyle;
+    if (includeHeader) {
+      sheet.appendRow([for (final h in table.header) TextCellValue(h)]);
+      for (var c = 0; c < table.header.length; c++) {
+        sheet
+            .cell(CellIndex.indexByColumnRow(columnIndex: c, rowIndex: 0))
+            .cellStyle = headerStyle;
+      }
     }
-    for (final r in results) {
-      final share = _percent(r.share);
-      final shareOfAll = _percent(r.shareOfAll);
+    for (final row in table.rows) {
       sheet.appendRow([
-        TextCellValue(seriesName),
-        TextCellValue(_parent),
-        TextCellValue(r.pattern),
-        IntCellValue(r.count),
-        share == null ? TextCellValue('') : DoubleCellValue(share),
-        shareOfAll == null ? TextCellValue('') : DoubleCellValue(shareOfAll),
+        for (final value in row)
+          switch (value) {
+            int() => IntCellValue(value),
+            double() => DoubleCellValue(value),
+            _ => TextCellValue(value?.toString() ?? ''),
+          },
       ]);
     }
+
+    // wide enough for the longest value (looked at in the first 500 rows)
+    for (var c = 0; c < table.header.length; c++) {
+      var longest = includeHeader ? table.header[c].length : 0;
+      for (final row in table.rows.take(500)) {
+        longest = math.max(longest, _text(row[c], decimalComma: false).length);
+      }
+      sheet.setColumnWidth(c, (longest + 3).clamp(8, 60).toDouble());
+    }
+
     for (final name in originalSheets) {
-      if (name != 'drill_down') excel.delete(name);
+      if (name != sheetName) excel.delete(name);
     }
     return excel;
   }

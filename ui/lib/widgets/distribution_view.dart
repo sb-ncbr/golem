@@ -92,7 +92,7 @@ class _DistributionViewState extends State<DistributionView> {
                       data: analysis.distribution!.dataPoints!,
                       domainFn: (DistributionDataPoint point, i) => point.min,
                       measureFn: _measureFn,
-                      labelAccessorFn: (DistributionDataPoint point, _) => '<${point.min}; ${point.max})',
+                      labelAccessorFn: (DistributionDataPoint point, _) => point.label,
                       strokeWidthPxFn: (_, __) => analysis.stroke,
                       seriesColor: widget.focus == null
                           ? charts.ColorUtil.fromDartColor(analysis.color)
