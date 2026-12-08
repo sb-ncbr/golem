@@ -1,36 +1,70 @@
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:geneweb/analysis/analysis_series.dart';
 import 'package:geneweb/analysis/detail_analysis.dart';
 import 'package:geneweb/analysis/distribution.dart';
 
-/// Everything the detailed analysis of one series produced.
-class AnalysisDetails {
-  final List<Peak> peaks;
-  final Histogram motifsPerGene;
-  final DistanceAnalysis distances;
-
-  const AnalysisDetails(this.peaks, this.motifsPerGene, this.distances);
-}
-
-/// Runs the detailed analysis (isolate friendly: one argument, plain result).
-AnalysisDetails runDetailAnalysis(AnalysisSeries series) {
-  final distribution = series.distribution!;
-  final results = series.result!;
-  final points = distribution.dataPoints ?? const [];
-  return AnalysisDetails(
-    detectPeaks([for (final p in points) p.genesPercent * 100]),
-    motifsPerGeneHistogram(results, distribution.totalGenesCount),
-    motifDistances(results,
-        binSize: distribution.bucketSize,
-        maxDistance: distribution.max - distribution.min),
-  );
-}
-
-/// Collapsible "Detailed analysis" of a series: peaks of the curve, number of
-/// motifs per gene and distances between motifs.
+/// Runs the detailed analysis of one series and tells about its progress.
 ///
-/// Nothing is calculated until the panel is opened for the first time.
+/// The calculation works in short slices (see `analyseDetails`), so the page
+/// stays usable and the progress can be shown.
+class _DetailsController extends ChangeNotifier {
+  _DetailsController(this.series);
+
+  final AnalysisSeries series;
+
+  /// 0 - 1
+  double progress = 0;
+
+  /// What is being calculated now
+  String step = 'Starting';
+
+  DetailAnalysis? details;
+  Object? error;
+  bool _cancelled = false;
+
+  bool get running => details == null && error == null;
+
+  Future<void> start() async {
+    final distribution = series.distribution!;
+    try {
+      final points = distribution.dataPoints ?? const <DistributionDataPoint>[];
+      final result = await analyseDetails(
+        results: series.result!,
+        totalGenes: distribution.totalGenesCount,
+        curve: [for (final p in points) p.genesPercent * 100],
+        binSize: distribution.bucketSize,
+        maxDistance: distribution.max - distribution.min,
+        onProgress: (value, description) {
+          if (_cancelled) return;
+          progress = value;
+          step = description;
+          notifyListeners();
+        },
+        isCancelled: () => _cancelled,
+      );
+      if (_cancelled) return;
+      details = result;
+    } catch (e) {
+      if (_cancelled) return;
+      error = e;
+    }
+    notifyListeners();
+  }
+
+  void cancel() => _cancelled = true;
+
+  @override
+  void dispose() {
+    cancel();
+    super.dispose();
+  }
+}
+
+/// Entry of the "Detailed analysis" of a series: peaks of the curve, number
+/// of motifs per gene and distances between motifs.
+///
+/// Nothing is calculated until it is opened for the first time; the result
+/// opens in a wide dialog.
 class AnalysisDetailsPanel extends StatefulWidget {
   const AnalysisDetailsPanel({super.key, required this.analysis});
 
@@ -41,42 +75,154 @@ class AnalysisDetailsPanel extends StatefulWidget {
 }
 
 class _AnalysisDetailsPanelState extends State<AnalysisDetailsPanel> {
-  Future<AnalysisDetails>? _details;
+  _DetailsController? _controller;
 
-  void _handleExpansionChanged(bool expanded) {
-    if (expanded && _details == null) {
-      setState(() => _details = compute(runDetailAnalysis, widget.analysis));
-    }
+  @override
+  void dispose() {
+    _controller?.dispose();
+    super.dispose();
+  }
+
+  void _open() {
+    final controller =
+        _controller ??= (_DetailsController(widget.analysis)..start());
+    showDialog<void>(
+      context: context,
+      builder: (context) =>
+          _DetailsDialog(controller: controller, analysis: widget.analysis),
+    );
+    setState(() {});
   }
 
   @override
   Widget build(BuildContext context) {
-    return ExpansionTile(
+    final controller = _controller;
+    return ListTile(
+      leading: const Icon(Icons.insights),
       title: const Text('Detailed analysis'),
-      subtitle: const Text(
-          'Peaks of the curve, motifs per gene, distances between motifs'),
-      onExpansionChanged: _handleExpansionChanged,
-      expandedCrossAxisAlignment: CrossAxisAlignment.start,
-      childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-      children: [
-        FutureBuilder<AnalysisDetails>(
-          future: _details,
-          builder: (context, snapshot) {
-            if (snapshot.hasError) {
-              return Text('Unable to calculate: ${snapshot.error}',
-                  style: TextStyle(color: Theme.of(context).colorScheme.error));
-            }
-            if (!snapshot.hasData) {
-              return const Padding(
-                padding: EdgeInsets.all(16),
-                child: Center(child: CircularProgressIndicator()),
-              );
-            }
-            return _DetailsContent(
-                analysis: widget.analysis, details: snapshot.data!);
-          },
+      subtitle: controller == null
+          ? const Text('Peaks, motifs per gene, distances between motifs')
+          : ListenableBuilder(
+              listenable: controller,
+              builder: (context, _) => Text(controller.running
+                  ? 'Calculating… ${(controller.progress * 100).round()} %'
+                  : 'Ready - click to open'),
+            ),
+      trailing: controller == null
+          ? const Icon(Icons.open_in_new)
+          : ListenableBuilder(
+              listenable: controller,
+              builder: (context, _) => controller.running
+                  ? SizedBox(
+                      width: 22,
+                      height: 22,
+                      child: CircularProgressIndicator(
+                          value: controller.progress, strokeWidth: 3))
+                  : const Icon(Icons.open_in_new),
+            ),
+      onTap: _open,
+    );
+  }
+}
+
+class _DetailsDialog extends StatelessWidget {
+  const _DetailsDialog({required this.controller, required this.analysis});
+
+  final _DetailsController controller;
+  final AnalysisSeries analysis;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    return Dialog(
+      insetPadding: const EdgeInsets.all(24),
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 1000, maxHeight: 760),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(24, 16, 16, 16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text('Detailed analysis', style: textTheme.titleLarge),
+                        Text(analysis.name, style: textTheme.bodySmall),
+                      ],
+                    ),
+                  ),
+                  IconButton(
+                    tooltip: 'Close',
+                    icon: const Icon(Icons.close),
+                    onPressed: () => Navigator.of(context).pop(),
+                  ),
+                ],
+              ),
+              const Divider(),
+              Expanded(
+                child: ListenableBuilder(
+                  listenable: controller,
+                  builder: (context, _) {
+                    if (controller.error != null) {
+                      return Text('Unable to calculate: ${controller.error}',
+                          style: TextStyle(
+                              color: Theme.of(context).colorScheme.error));
+                    }
+                    final details = controller.details;
+                    if (details == null) {
+                      return _Progress(controller: controller, analysis: analysis);
+                    }
+                    return SingleChildScrollView(
+                      padding: const EdgeInsets.only(right: 8),
+                      child: _DetailsContent(analysis: analysis, details: details),
+                    );
+                  },
+                ),
+              ),
+            ],
+          ),
         ),
-      ],
+      ),
+    );
+  }
+}
+
+/// Progress bar with the percentage and the current step.
+class _Progress extends StatelessWidget {
+  const _Progress({required this.controller, required this.analysis});
+
+  final _DetailsController controller;
+  final AnalysisSeries analysis;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    final percent = (controller.progress * 100).round();
+    return Center(
+      child: SizedBox(
+        width: 460,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text('$percent %', style: textTheme.displaySmall),
+            const SizedBox(height: 12),
+            LinearProgressIndicator(value: controller.progress, minHeight: 10),
+            const SizedBox(height: 12),
+            Text('${controller.step}…', style: textTheme.titleSmall),
+            const SizedBox(height: 4),
+            Text('${analysis.result?.length ?? 0} matches to process',
+                style: textTheme.bodySmall),
+            const SizedBox(height: 16),
+            Text(
+                'You can close this window. The calculation goes on and the result is ready when you open it again.',
+                textAlign: TextAlign.center,
+                style: textTheme.bodySmall),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -85,112 +231,236 @@ class _DetailsContent extends StatelessWidget {
   const _DetailsContent({required this.analysis, required this.details});
 
   final AnalysisSeries analysis;
-  final AnalysisDetails details;
+  final DetailAnalysis details;
 
   @override
   Widget build(BuildContext context) {
-    final textTheme = Theme.of(context).textTheme;
     final distribution = analysis.distribution!;
     final points = distribution.dataPoints ?? const <DistributionDataPoint>[];
-    final color = analysis.color;
-
+    final median = details.distances.median;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Text('Peaks', style: textTheme.titleSmall),
-        Text(
-            'Local maxima of the share of genes with the motif per bucket that clearly '
-            'stand out of their surroundings. A rule of thumb, not a statistical test.',
-            style: textTheme.bodySmall),
-        const SizedBox(height: 4),
-        if (details.peaks.isEmpty)
-          const Text('No clear peak - the curve is flat or noisy.')
-        else
-          for (final peak in details.peaks)
-            _PeakTile(peak: peak, points: points, distribution: distribution),
+        Wrap(
+          spacing: 12,
+          runSpacing: 12,
+          children: [
+            _Stat('Matches', '${distribution.totalCount}'),
+            _Stat('Genes with the motif',
+                '${distribution.totalGenesWithMotifCount} of ${distribution.totalGenesCount}'),
+            _Stat('Median distance between motifs',
+                median == null ? '-' : '${median.round()} bp'),
+            _Stat('Peaks found', '${details.peaks.length}'),
+          ],
+        ),
         const SizedBox(height: 16),
-        Text('Motifs per gene', style: textTheme.titleSmall),
-        Text('Number of genes (y) with the given number of motifs (x).',
-            style: textTheme.bodySmall),
-        const SizedBox(height: 4),
-        _BarHistogram(histogram: details.motifsPerGene, color: color),
-        const SizedBox(height: 16),
-        Text('Distance between neighbouring motifs',
-            style: textTheme.titleSmall),
-        Text(
-            details.distances.pairs == 0
-                ? 'No gene has more than one motif.'
-                : '${details.distances.pairs} distances within genes, median '
-                    '${details.distances.median!.round()} bp (x: distance, y: number of pairs).',
-            style: textTheme.bodySmall),
-        const SizedBox(height: 4),
-        if (details.distances.pairs > 0)
-          _BarHistogram(histogram: details.distances.histogram, color: color),
+        _Section(
+          title: 'Peaks',
+          help:
+              'Places where the share of genes with the motif clearly stands out of its '
+              'surroundings. A rule of thumb to spot the peak around the TSS or ATG, not a statistical test.',
+          child: details.peaks.isEmpty
+              ? const Text('No clear peak - the curve is flat or noisy.')
+              : _PeaksTable(
+                  peaks: details.peaks,
+                  points: points,
+                  marker:
+                      distribution.alignMarker?.toUpperCase() ?? 'sequence start'),
+        ),
+        _Section(
+          title: 'Motifs per gene',
+          help:
+              'How many genes (height of the bar) have the given number of motifs (x axis).',
+          child: _BarHistogram(
+              histogram: details.motifsPerGene,
+              color: analysis.color,
+              xTitle: 'motifs in a gene',
+              yTitle: 'genes'),
+        ),
+        _Section(
+          title: 'Distance between neighbouring motifs',
+          help: details.distances.pairs == 0
+              ? 'No gene has more than one motif.'
+              : '${details.distances.pairs} distances measured within genes, from the middle of '
+                  'one motif to the middle of the next one.',
+          child: details.distances.pairs == 0
+              ? const SizedBox.shrink()
+              : _BarHistogram(
+                  histogram: details.distances.histogram,
+                  color: analysis.color,
+                  xTitle: 'distance [bp]',
+                  yTitle: 'pairs of motifs'),
+        ),
       ],
     );
   }
 }
 
-class _PeakTile extends StatelessWidget {
-  const _PeakTile(
-      {required this.peak, required this.points, required this.distribution});
+class _Stat extends StatelessWidget {
+  const _Stat(this.label, this.value);
 
-  final Peak peak;
-  final List<DistributionDataPoint> points;
-  final Distribution distribution;
-
-  @override
-  Widget build(BuildContext context) {
-    final apex = points[peak.apexIndex];
-    final start = points[peak.startIndex];
-    final end = points[peak.endIndex];
-    final marker = distribution.alignMarker?.toUpperCase() ?? 'sequence start';
-    final fold = peak.foldOverBaseline;
-    return ListTile(
-      dense: true,
-      contentPadding: EdgeInsets.zero,
-      leading: const Icon(Icons.show_chart, size: 20),
-      title: Text('Peak at ${apex.label} bp from $marker'),
-      subtitle: Text(
-          'reaches ${peak.height.toStringAsFixed(1)}% of genes, '
-          '${peak.prominence.toStringAsFixed(1)} points above its surroundings'
-          '${fold == null ? '' : ' (×${fold.toStringAsFixed(1)})'}; '
-          'wider than half its height over <${start.min}; ${end.max}${end.closedEnd ? '>' : ')'}'),
-    );
-  }
-}
-
-/// A small bar chart of a [Histogram].
-class _BarHistogram extends StatelessWidget {
-  const _BarHistogram({required this.histogram, required this.color});
-
-  final Histogram histogram;
-  final Color color;
+  final String label;
+  final String value;
 
   @override
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(value, style: textTheme.titleMedium),
+          Text(label, style: textTheme.bodySmall),
+        ],
+      ),
+    );
+  }
+}
+
+class _Section extends StatelessWidget {
+  const _Section(
+      {required this.title, required this.help, required this.child});
+
+  final String title;
+  final String help;
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 16),
+      child: Card(
+        margin: EdgeInsets.zero,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(title, style: textTheme.titleMedium),
+              const SizedBox(height: 2),
+              Text(help, style: textTheme.bodySmall),
+              const SizedBox(height: 12),
+              child,
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _PeaksTable extends StatelessWidget {
+  const _PeaksTable(
+      {required this.peaks, required this.points, required this.marker});
+
+  final List<Peak> peaks;
+  final List<DistributionDataPoint> points;
+  final String marker;
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: DataTable(
+        headingRowHeight: 44,
+        dataRowMinHeight: 40,
+        dataRowMaxHeight: 48,
+        columnSpacing: 28,
+        columns: [
+          DataColumn(label: Text('Position [bp from $marker]')),
+          const DataColumn(label: Text('Height [% of genes]'), numeric: true),
+          const DataColumn(label: Text('Surroundings [%]'), numeric: true),
+          const DataColumn(label: Text('Above surroundings'), numeric: true),
+          const DataColumn(label: Text('Fold'), numeric: true),
+          const DataColumn(label: Text('Width at half height')),
+        ],
+        rows: [
+          for (final peak in peaks)
+            DataRow(cells: [
+              DataCell(Text(points[peak.apexIndex].label)),
+              DataCell(Text(peak.height.toStringAsFixed(1))),
+              DataCell(Text(peak.baseline.toStringAsFixed(1))),
+              DataCell(Text('+${peak.prominence.toStringAsFixed(1)}')),
+              DataCell(Text(peak.foldOverBaseline == null
+                  ? '-'
+                  : '×${peak.foldOverBaseline!.toStringAsFixed(1)}')),
+              DataCell(Text(
+                  '<${points[peak.startIndex].min}; ${points[peak.endIndex].max}'
+                  '${points[peak.endIndex].closedEnd ? '>' : ')'}')),
+            ]),
+        ],
+      ),
+    );
+  }
+}
+
+/// A bar chart of a [Histogram] with axis titles. With few bars every bar is
+/// labelled and shows its value; with many only the first, middle and last
+/// label are written (hover a bar to see its exact value).
+class _BarHistogram extends StatelessWidget {
+  const _BarHistogram({
+    required this.histogram,
+    required this.color,
+    required this.xTitle,
+    required this.yTitle,
+  });
+
+  final Histogram histogram;
+  final Color color;
+  final String xTitle;
+  final String yTitle;
+
+  @override
+  Widget build(BuildContext context) {
+    final textTheme = Theme.of(context).textTheme;
+    final counts = histogram.counts;
     final maxCount = histogram.maxCount;
+    final few = counts.length <= 14;
+    const chartHeight = 190.0;
+    const valueRow = 16.0;
+    final labels = histogram.labels;
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
+        Text('$yTitle (max $maxCount)', style: textTheme.labelSmall),
+        const SizedBox(height: 4),
         SizedBox(
-          height: 110,
+          height: chartHeight,
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
+            crossAxisAlignment: CrossAxisAlignment.end,
             children: [
-              for (var i = 0; i < histogram.counts.length; i++)
+              for (var i = 0; i < counts.length; i++)
                 Expanded(
                   child: Tooltip(
-                    message: '${histogram.labels[i]}: ${histogram.counts[i]}',
-                    child: Align(
-                      alignment: Alignment.bottomCenter,
-                      child: FractionallySizedBox(
-                        heightFactor: maxCount == 0
-                            ? 0
-                            : (histogram.counts[i] / maxCount).clamp(0.0, 1.0),
-                        widthFactor: 0.9,
-                        child: ColoredBox(color: color),
+                    message: '${labels[i]}: ${counts[i]}',
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: few ? 4 : 0.5),
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.end,
+                        children: [
+                          if (few)
+                            SizedBox(
+                              height: valueRow,
+                              child: Text('${counts[i]}',
+                                  style: textTheme.labelSmall),
+                            ),
+                          SizedBox(
+                            height: maxCount == 0
+                                ? 0
+                                : (chartHeight - (few ? valueRow : 0)) *
+                                    counts[i] /
+                                    maxCount,
+                            child: SizedBox.expand(child: ColoredBox(color: color)),
+                          ),
+                        ],
                       ),
                     ),
                   ),
@@ -199,13 +469,31 @@ class _BarHistogram extends StatelessWidget {
           ),
         ),
         const Divider(height: 1),
-        Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Text(histogram.labels.first, style: textTheme.labelSmall),
-            Text('max $maxCount', style: textTheme.labelSmall),
-            Text(histogram.labels.last, style: textTheme.labelSmall),
-          ],
+        const SizedBox(height: 4),
+        if (few)
+          Row(
+            children: [
+              for (final label in labels)
+                Expanded(
+                  child: Text(label,
+                      textAlign: TextAlign.center,
+                      style: textTheme.labelSmall),
+                ),
+            ],
+          )
+        else
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(labels.first, style: textTheme.labelSmall),
+              Text(labels[labels.length ~/ 2], style: textTheme.labelSmall),
+              Text(labels.last, style: textTheme.labelSmall),
+            ],
+          ),
+        const SizedBox(height: 4),
+        Align(
+          alignment: Alignment.center,
+          child: Text(xTitle, style: textTheme.labelMedium),
         ),
       ],
     );

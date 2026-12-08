@@ -14,7 +14,7 @@ AnalysisSeries run(String motif,
     {String? alignMarker = 'atg', int min = -1000, int max = 1000, int bucket = 10}) {
   return AnalysisSeries.run(
     geneList: GeneList.fromList(
-        genes: [gene()], errors: [], organism: null, colors: {}),
+        genes: [gene()], errors: const [], organism: null, colors: const {}),
     min: min,
     max: max,
     bucketSize: bucket,

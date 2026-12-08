@@ -15,7 +15,7 @@ AnalysisSeries series(List<Gene> genes,
     String motif = 'N'}) {
   return AnalysisSeries.run(
     geneList:
-        GeneList.fromList(genes: genes, errors: [], organism: null, colors: {}),
+        GeneList.fromList(genes: genes, errors: const [], organism: null, colors: const {}),
     min: min,
     max: max,
     bucketSize: bucket,
@@ -131,9 +131,9 @@ void main() {
         AnalysisSeries.run(
           geneList: GeneList.fromList(
               genes: [withMarker, withMarker2, withoutMarker],
-              errors: [],
+              errors: const [],
               organism: null,
-              colors: {}),
+              colors: const {}),
           min: 0,
           max: 9,
           bucketSize: 10,

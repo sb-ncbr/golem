@@ -15,7 +15,7 @@ Gene gene(String id, String body) =>
 AnalysisSeries series(List<String> definitions, List<Gene> genes) =>
     AnalysisSeries.run(
       geneList: GeneList.fromList(
-          genes: genes, errors: [], organism: null, colors: {}),
+          genes: genes, errors: const [], organism: null, colors: const {}),
       min: -1000,
       max: 1000,
       bucketSize: 10,
@@ -283,7 +283,7 @@ void main() {
   });
 
   group('writers', () {
-    final table = ExportTable(
+    const table = ExportTable(
       ['Series', 'Pattern', 'Count', 'Share [%]'],
       [
         ['a; "b"', 'TGGGCT', 3, 75.0],

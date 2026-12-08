@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:geneweb/analysis/analysis_result.dart';
 
@@ -16,6 +17,17 @@ class Histogram {
   bool get isEmpty => total == 0;
 }
 
+/// Positions of the matches, grouped by gene.
+Map<String, List<int>> _positionsByGene(List<AnalysisResult> results) {
+  final byGene = <String, List<int>>{};
+  for (final result in results) {
+    byGene
+        .putIfAbsent(result.gene.geneId, () => <int>[])
+        .add(result.position.toInt());
+  }
+  return byGene;
+}
+
 /// Number of motifs per gene, over all genes of the series.
 ///
 /// Bins are `0, 1, 2, ..., maxBin-1` and a last open bin `maxBin+`; genes
@@ -23,16 +35,21 @@ class Histogram {
 /// sums up to [totalGenes].
 Histogram motifsPerGeneHistogram(List<AnalysisResult> results, int totalGenes,
     {int maxBin = 10}) {
-  assert(maxBin >= 2);
   final perGene = <String, int>{};
   for (final result in results) {
     perGene.update(result.gene.geneId, (c) => c + 1, ifAbsent: () => 1);
   }
+  return _motifsPerGene(perGene.values, perGene.length, totalGenes, maxBin);
+}
+
+Histogram _motifsPerGene(
+    Iterable<int> countsPerGene, int genesWithMotif, int totalGenes, int maxBin) {
+  assert(maxBin >= 2);
   final counts = List<int>.filled(maxBin + 1, 0);
-  for (final count in perGene.values) {
+  for (final count in countsPerGene) {
     counts[math.min(count, maxBin)]++;
   }
-  counts[0] = math.max(0, totalGenes - perGene.length);
+  counts[0] = math.max(0, totalGenes - genesWithMotif);
   return Histogram([
     for (var i = 0; i < maxBin; i++) '$i',
     '$maxBin+',
@@ -42,9 +59,9 @@ Histogram motifsPerGeneHistogram(List<AnalysisResult> results, int totalGenes,
 /// Distances between neighbouring motifs of the same gene (midpoint to
 /// midpoint, in bp).
 ///
-/// The distances are grouped into at most [maxBins] bins of [binSize] bp
-/// (the bin size is enlarged when needed); the last bin also collects
-/// everything farther than [maxDistance].
+/// The distances are grouped into at most `maxBins` bins (the bin size is
+/// enlarged when needed); the last bin also collects everything farther than
+/// the maximum distance.
 class DistanceAnalysis {
   final Histogram histogram;
 
@@ -57,49 +74,182 @@ class DistanceAnalysis {
   const DistanceAnalysis(this.histogram, this.pairs, this.median);
 }
 
-DistanceAnalysis motifDistances(List<AnalysisResult> results,
-    {required int binSize, required int maxDistance, int maxBins = 60}) {
-  assert(binSize >= 1 && maxDistance >= 1);
-  final byGene = <String, List<num>>{};
-  for (final result in results) {
-    byGene.putIfAbsent(result.gene.geneId, () => []).add(result.position);
+/// Collects the distances gene by gene.
+///
+/// Distances are whole numbers that cannot exceed the analysed interval, so
+/// the median is found by counting - no need to sort millions of numbers.
+class _DistanceCollector {
+  final int maxDistance;
+  final int size;
+  late final int binCount;
+  late final List<int> bins;
+  late final Int32List exact;
+  final List<int> overflow = [];
+  int pairs = 0;
+
+  _DistanceCollector(
+      {required int binSize, required this.maxDistance, int maxBins = 60})
+      : size = maxDistance / binSize > maxBins
+            ? (maxDistance / maxBins).ceil()
+            : binSize {
+    assert(binSize >= 1 && maxDistance >= 1);
+    binCount = (maxDistance / size).ceil();
+    bins = List<int>.filled(binCount, 0);
+    exact = Int32List(maxDistance + 1);
   }
-  final distances = <num>[];
-  for (final positions in byGene.values) {
-    if (positions.length < 2) continue;
-    positions.sort();
+
+  /// Adds the distances between the (unsorted) [positions] of one gene.
+  void addGene(List<int> positions) {
+    if (positions.length < 2) return;
+    var sorted = true;
     for (var i = 1; i < positions.length; i++) {
-      distances.add(positions[i] - positions[i - 1]);
+      if (positions[i] < positions[i - 1]) {
+        sorted = false;
+        break;
+      }
+    }
+    if (!sorted) positions.sort();
+    for (var i = 1; i < positions.length; i++) {
+      final distance = positions[i] - positions[i - 1];
+      bins[math.min(distance ~/ size, binCount - 1)]++;
+      if (distance <= maxDistance) {
+        exact[distance]++;
+      } else {
+        overflow.add(distance);
+      }
+      pairs++;
     }
   }
 
-  var size = binSize;
-  if (maxDistance / size > maxBins) size = (maxDistance / maxBins).ceil();
-  final binCount = (maxDistance / size).ceil();
-  final counts = List<int>.filled(binCount, 0);
-  for (final distance in distances) {
-    counts[math.min(distance ~/ size, binCount - 1)]++;
+  /// The [k]-th smallest distance (0-based)
+  int _kth(int k) {
+    var seen = 0;
+    for (var d = 0; d <= maxDistance; d++) {
+      seen += exact[d];
+      if (seen > k) return d;
+    }
+    overflow.sort();
+    return overflow[k - seen];
   }
 
-  double? median;
-  if (distances.isNotEmpty) {
-    distances.sort();
-    final mid = distances.length ~/ 2;
-    median = distances.length.isOdd
-        ? distances[mid].toDouble()
-        : (distances[mid - 1] + distances[mid]) / 2;
+  DistanceAnalysis finish() {
+    final median =
+        pairs == 0 ? null : (_kth((pairs - 1) ~/ 2) + _kth(pairs ~/ 2)) / 2;
+    return DistanceAnalysis(
+      Histogram([
+        for (var i = 0; i < binCount; i++)
+          i == binCount - 1
+              ? '≥${i * size}'
+              : '<${i * size}; ${(i + 1) * size})',
+      ], bins),
+      pairs,
+      median,
+    );
+  }
+}
+
+DistanceAnalysis motifDistances(List<AnalysisResult> results,
+    {required int binSize, required int maxDistance, int maxBins = 60}) {
+  final collector = _DistanceCollector(
+      binSize: binSize, maxDistance: maxDistance, maxBins: maxBins);
+  for (final positions in _positionsByGene(results).values) {
+    collector.addGene(positions);
+  }
+  return collector.finish();
+}
+
+/// Everything the detailed analysis of one series produces.
+class DetailAnalysis {
+  final List<Peak> peaks;
+  final Histogram motifsPerGene;
+  final DistanceAnalysis distances;
+
+  const DetailAnalysis(this.peaks, this.motifsPerGene, this.distances);
+}
+
+/// Runs the detailed analysis without blocking the browser.
+///
+/// On the web there are no background threads, so a long calculation would
+/// freeze the page (no spinner, no clicks). This version works in slices of
+/// about [sliceMillis] ms and hands control back to the event loop between
+/// them, reporting [onProgress] (0 - 1 and a description of the step).
+///
+/// * [results] - the matches of the series,
+/// * [totalGenes] - genes the percentages refer to,
+/// * [curve] - share of genes with the motif per bucket, in percent (for
+///   the peaks),
+/// * [binSize], [maxDistance] - bin size and the largest possible distance
+///   (the width of the analysed interval) for the distance histogram.
+///
+/// Returns `null` when [isCancelled] became true.
+Future<DetailAnalysis?> analyseDetails({
+  required List<AnalysisResult> results,
+  required int totalGenes,
+  required List<double> curve,
+  required int binSize,
+  required int maxDistance,
+  int maxMotifsPerGene = 10,
+  int sliceMillis = 12,
+  void Function(double progress, String step)? onProgress,
+  bool Function()? isCancelled,
+}) async {
+  final clock = Stopwatch()..start();
+  var cancelled = false;
+
+  /// Gives the event loop a turn when the current slice is used up.
+  /// Returns `true` when the analysis should stop.
+  Future<bool> checkpoint(double progress, String step) async {
+    if (clock.elapsedMilliseconds >= sliceMillis) {
+      onProgress?.call(progress, step);
+      await Future<void>.delayed(Duration.zero);
+      clock.reset();
+      if (isCancelled?.call() ?? false) cancelled = true;
+    }
+    return cancelled;
   }
 
-  return DistanceAnalysis(
-    Histogram([
-      for (var i = 0; i < binCount; i++)
-        i == binCount - 1
-            ? '≥${i * size}'
-            : '<${i * size}; ${(i + 1) * size})',
-    ], counts),
-    distances.length,
-    median,
-  );
+  onProgress?.call(0, 'Grouping the matches by gene');
+
+  // 1. group the matches by gene (the bulk of the work)
+  final byGene = <String, List<int>>{};
+  for (var i = 0; i < results.length; i++) {
+    final result = results[i];
+    byGene
+        .putIfAbsent(result.gene.geneId, () => <int>[])
+        .add(result.position.toInt());
+    if (i % 2048 == 0 &&
+        await checkpoint(0.6 * i / results.length, 'Grouping the matches by gene')) {
+      return null;
+    }
+  }
+
+  // 2. motifs per gene
+  final perGene = _motifsPerGene(
+      byGene.values.map((positions) => positions.length),
+      byGene.length,
+      totalGenes,
+      maxMotifsPerGene);
+  if (await checkpoint(0.65, 'Counting motifs per gene')) return null;
+
+  // 3. distances between neighbouring motifs
+  onProgress?.call(0.65, 'Measuring distances between motifs');
+  final collector = _DistanceCollector(binSize: binSize, maxDistance: maxDistance);
+  var done = 0;
+  for (final positions in byGene.values) {
+    collector.addGene(positions);
+    done++;
+    if (done % 64 == 0 &&
+        await checkpoint(0.65 + 0.3 * done / byGene.length,
+            'Measuring distances between motifs')) {
+      return null;
+    }
+  }
+
+  // 4. peaks (works on a few hundred values)
+  onProgress?.call(0.97, 'Looking for peaks');
+  final peaks = detectPeaks(curve);
+  onProgress?.call(1, 'Done');
+  return DetailAnalysis(peaks, perGene, collector.finish());
 }
 
 /// A detected peak of the distribution.

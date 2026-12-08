@@ -416,7 +416,8 @@ class _DrillDownViewState extends State<DrillDownView> {
               'text/csv;charset=utf-8',
               '$fileName.csv');
         case DrillDownExportFormat.excel:
-          await export
+          // `save` starts the download itself and returns the bytes at once
+          export
               .toExcel(includeHeader: request.header)
               .save(fileName: '$fileName.xlsx');
       }
@@ -459,7 +460,7 @@ class _DrillDownViewState extends State<DrillDownView> {
   }
 
   void _showLimitMessage() {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+    ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
         content: Text(
             'At most ${GeneModel.maxVariantsPerSeries} variants can be plotted at once. Remove one first.')));
   }

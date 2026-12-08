@@ -5,7 +5,7 @@ import '../jaspar_info_texts.dart';
 import 'section_card.dart';
 
 /// Controls for the Cavener (1987) consensus method.
-/// The surrounding title/"i" button live in the SectionCard;
+/// The surrounding title/"i" button live in the SectionCard
 class CavenerSettingsPanel extends StatelessWidget {
   const CavenerSettingsPanel({
     super.key,

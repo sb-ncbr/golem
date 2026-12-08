@@ -13,7 +13,7 @@ AnalysisSeries run(List<Gene> genes,
     {int min = -1000, int max = 1000, int bucket = 10}) {
   return AnalysisSeries.run(
     geneList:
-        GeneList.fromList(genes: genes, errors: [], organism: null, colors: {}),
+        GeneList.fromList(genes: genes, errors: const [], organism: null, colors: const {}),
     min: min,
     max: max,
     bucketSize: bucket,

@@ -262,26 +262,31 @@ class AnalysisSeries {
     return noOverlaps ? filterOverlappingMatches(result) : result;
   }
 
-  /// Filter out matches that overlap each other
+  /// Filter out matches that overlap each other.
+  ///
+  /// Matches are taken from the left; a match is dropped when it starts
+  /// inside a match that was kept before (the first of overlapping matches
+  /// wins). The list is sorted by position first, so one pass is enough:
+  /// a match is overlapped exactly when it starts before the furthest end of
+  /// the kept matches. (An earlier version compared every match with the whole
+  /// list, which took quadratic time - minutes for a short motif in a gene with
+  /// a long 5'UTR - and gave the same result.)
   static List<AnalysisResult> filterOverlappingMatches(
       List<AnalysisResult> list) {
     list.sort(
       (a, b) => a.rawPosition.compareTo(b.rawPosition),
     );
 
-    final List<AnalysisResult> excludedResults = [];
     final List<AnalysisResult> includedResults = [];
+    // the first position that is not covered by a kept match
+    num freeFrom = double.negativeInfinity;
 
     for (final result in list) {
-      if (excludedResults.contains(result)) continue;
+      if (result.rawPosition < freeFrom) continue;
       includedResults.add(result);
-      final overlaps = list.where((e) =>
-          result != e &&
-          e.rawPosition >= result.rawPosition &&
-          e.rawPosition < result.rawPosition + result.match.length);
-      excludedResults.addAll(overlaps);
+      final end = result.rawPosition + result.match.length;
+      if (end > freeFrom) freeFrom = end;
     }
-    assert(includedResults.length + excludedResults.length == list.length);
     return includedResults;
   }
 

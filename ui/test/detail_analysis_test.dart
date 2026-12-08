@@ -1,3 +1,6 @@
+import 'dart:async';
+import 'dart:math';
+
 import 'package:flutter_test/flutter_test.dart';
 import 'package:geneweb/analysis/analysis_result.dart';
 import 'package:geneweb/analysis/detail_analysis.dart';
@@ -146,6 +149,124 @@ void main() {
 
     test('too short input is ignored', () {
       expect(detectPeaks([1, 2]), isEmpty);
+    });
+  });
+
+  group('analyseDetails (slices, progress)', () {
+    final random = Random(3);
+    final genes = [for (var i = 0; i < 40; i++) gene('g$i')];
+    // unsorted positions, several genes, some genes with a single match
+    final results = [
+      for (var i = 0; i < 6000; i++) at(genes[random.nextInt(40)], random.nextInt(800)),
+    ];
+    const curve = [0.4, 0.5, 0.4, 0.45, 9.0, 3.0, 0.5, 0.4, 0.45, 0.4];
+
+    Future<DetailAnalysis?> run({
+      int slice = 0,
+      void Function(double, String)? onProgress,
+      bool Function()? cancel,
+    }) =>
+        analyseDetails(
+          results: results,
+          totalGenes: 50,
+          curve: curve,
+          binSize: 25,
+          maxDistance: 800,
+          sliceMillis: slice,
+          onProgress: onProgress,
+          isCancelled: cancel,
+        );
+
+    test('gives the same numbers as the plain functions', () async {
+      final details = (await run())!;
+      final perGene = motifsPerGeneHistogram(results, 50);
+      final distances = motifDistances(results, binSize: 25, maxDistance: 800);
+      expect(details.motifsPerGene.counts, equals(perGene.counts));
+      expect(details.motifsPerGene.labels, equals(perGene.labels));
+      expect(details.distances.histogram.counts, equals(distances.histogram.counts));
+      expect(details.distances.histogram.labels, equals(distances.histogram.labels));
+      expect(details.distances.pairs, equals(distances.pairs));
+      expect(details.distances.median, equals(distances.median));
+      expect(details.peaks.map((p) => p.apexIndex).toList(),
+          equals(detectPeaks(curve).map((p) => p.apexIndex).toList()));
+      expect(details.peaks.single.apexIndex, equals(4));
+    });
+
+    test('the median found by counting equals the median of the sorted list', () {
+      final byGene = <String, List<int>>{};
+      for (final r in results) {
+        byGene.putIfAbsent(r.gene.geneId, () => []).add(r.position.toInt());
+      }
+      final all = <int>[];
+      for (final positions in byGene.values) {
+        positions.sort();
+        for (var i = 1; i < positions.length; i++) {
+          all.add(positions[i] - positions[i - 1]);
+        }
+      }
+      all.sort();
+      final mid = all.length ~/ 2;
+      final expected = all.length.isOdd
+          ? all[mid].toDouble()
+          : (all[mid - 1] + all[mid]) / 2;
+      final actual = motifDistances(results, binSize: 25, maxDistance: 800);
+      expect(actual.pairs, equals(all.length));
+      expect(actual.median, equals(expected));
+    });
+
+    test('progress never goes back, starts at 0 and ends at 1', () async {
+      final seen = <double>[];
+      final steps = <String>{};
+      await run(onProgress: (p, step) {
+        seen.add(p);
+        steps.add(step);
+      });
+      expect(seen.first, equals(0));
+      expect(seen.last, equals(1));
+      for (var i = 1; i < seen.length; i++) {
+        expect(seen[i] >= seen[i - 1], isTrue, reason: 'at $i: $seen');
+      }
+      expect(seen.every((p) => p >= 0 && p <= 1), isTrue);
+      expect(steps, contains('Grouping the matches by gene'));
+      expect(steps, contains('Measuring distances between motifs'));
+      expect(steps, contains('Done'));
+    });
+
+    test('gives the event loop a turn - the page stays responsive', () async {
+      var otherWorkRan = false;
+      Timer.run(() => otherWorkRan = true); // would be starved by a blocking loop
+      var ranBeforeFinish = false;
+      await run(onProgress: (p, step) {
+        if (p > 0.3 && otherWorkRan) ranBeforeFinish = true;
+      });
+      expect(ranBeforeFinish, isTrue);
+    });
+
+    test('can be cancelled', () async {
+      var calls = 0;
+      final details = await run(cancel: () => ++calls > 2);
+      expect(details, isNull);
+    });
+
+    test('no matches: empty histograms, no distances, no crash', () async {
+      final details = (await analyseDetails(
+        results: const [],
+        totalGenes: 7,
+        curve: const [0, 0, 0, 0],
+        binSize: 10,
+        maxDistance: 40,
+      ))!;
+      expect(details.motifsPerGene.counts.first, equals(7));
+      expect(details.distances.pairs, equals(0));
+      expect(details.distances.median, isNull);
+      expect(details.peaks, isEmpty);
+    });
+
+    test('a slice that is long enough does everything in one go', () async {
+      var reports = 0;
+      await run(slice: 100000, onProgress: (p, s) => reports++);
+      // only the first and the last two reports, no intermediate yields
+      expect(reports, lessThan(6));
     });
   });
 }
