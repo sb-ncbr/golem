@@ -25,6 +25,10 @@ class Organism {
   /// Groups for which the ogranism is visible
   final List<UserGroup> groups;
 
+  /// Taxonomy of the organism (rank -> taxon, e.g. `kingdom` -> `Plantae`).
+  /// Only the ranks that were filled in are present.
+  final Map<String, String> taxonomy;
+
   /// List of stages of the organism
   List<String> stages = [];
 
@@ -36,7 +40,8 @@ class Organism {
       required this.metadataFilename,
       required this.takeFirstTranscriptOnly,
       required this.public,
-      required this.groups});
+      required this.groups,
+      this.taxonomy = const {}});
 
   factory Organism.fromJson(Map<String, dynamic> json) {
     return switch (json) {
@@ -58,8 +63,19 @@ class Organism {
             metadataFilename: metadataFilename,
             takeFirstTranscriptOnly: takeFirstTranscriptOnly,
             public: public,
-            groups: groups.map((group) => UserGroup.fromJson(group)).toList()),
+            groups: groups.map((group) => UserGroup.fromJson(group)).toList(),
+            taxonomy: _parseTaxonomy(json['taxonomy'])),
       _ => throw const FormatException('Failed to load organism.')
+    };
+  }
+
+  /// Reads the optional `taxonomy` object, ignoring empty values.
+  static Map<String, String> _parseTaxonomy(Object? json) {
+    if (json is! Map) return const {};
+    return {
+      for (final entry in json.entries)
+        if (entry.value is String && (entry.value as String).trim().isNotEmpty)
+          entry.key.toString(): (entry.value as String).trim(),
     };
   }
 

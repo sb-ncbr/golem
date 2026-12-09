@@ -33,14 +33,17 @@ class Azolla extends BaseOrganism {
     for (final line in lines) {
       result.add(line);
       if (line.startsWith('#')) continue;
-      final feature = GffFeature.fromLine(line, transcriptParser: transcriptParser, seqIdTransformer: seqIdTransformer);
+      final feature = GffFeature.fromLine(line,
+          transcriptParser: transcriptParser,
+          seqIdTransformer: seqIdTransformer);
       if (feature.type == 'mRNA') {
         strand = feature.strand;
       } else if (feature.type == 'CDS') {
         cdsLines.add(line);
       } else if (cdsLines.isNotEmpty) {
         assert(strand != null);
-        final startCodonLine = _findStartCodon(strand == Strand.forward ? cdsLines.first : cdsLines.last, strand!);
+        final startCodonLine = _findStartCodon(
+            strand == Strand.forward ? cdsLines.first : cdsLines.last, strand!);
         result.add(startCodonLine);
         cdsLines.clear();
       }
@@ -49,11 +52,24 @@ class Azolla extends BaseOrganism {
   }
 
   String _findStartCodon(String line, Strand strand) {
-    final feature = GffFeature.fromLine(line, transcriptParser: transcriptParser, seqIdTransformer: seqIdTransformer);
+    final feature = GffFeature.fromLine(line,
+        transcriptParser: transcriptParser, seqIdTransformer: seqIdTransformer);
     final parts = line.split('\t');
-    final start = feature.strand == Strand.forward ? feature.start : feature.end - 2;
-    final end = feature.strand == Strand.forward ? feature.start + 2 : feature.end;
-    final newLine = [parts[0], parts[1], 'start_codon', start, end, parts[5], parts[6], parts[7], parts[8]];
+    final start =
+        feature.strand == Strand.forward ? feature.start : feature.end - 2;
+    final end =
+        feature.strand == Strand.forward ? feature.start + 2 : feature.end;
+    final newLine = [
+      parts[0],
+      parts[1],
+      'start_codon',
+      start,
+      end,
+      parts[5],
+      parts[6],
+      parts[7],
+      parts[8]
+    ];
     return newLine.join('\t');
   }
 }

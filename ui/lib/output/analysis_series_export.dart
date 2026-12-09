@@ -100,7 +100,7 @@ class AnalysisSeriesExport {
 
     // data rows
     final resultsMap = series.resultsMap;
-    final alignMarker = series.distribution?.alignMarker ?? '';
+    final alignMarker = series.distribution?.alignMarker;
     for (var i = 0; i < series.geneList.genes.length; i++) {
       if (i % 1000 == 0) {
         progressCallback?.call(i / series.geneList.genes.length * 0.5);
@@ -111,7 +111,7 @@ class AnalysisSeriesExport {
       final geneResults = resultsMap[gene.geneId];
       final positions = geneResults
               ?.map((result) => (
-                    start: result.position - (gene.markers[alignMarker] ?? 0),
+                    start: result.position - (gene.alignOffset(alignMarker) ?? 0),
                     length: result.matchedSequence.length
                   ))
               .map((span) => '(${span.start}, ${span.start + span.length})')

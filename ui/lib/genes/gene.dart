@@ -113,6 +113,21 @@ class Gene {
   }
 
   static final geneIdRegExp = RegExp(r"(?<gene>[A-Za-z0-9+_\.\-]+)");
+  /// Index in [data] (0-based) of the nucleotide that positions are counted
+  /// from when they are mapped to [marker] - e.g. the A of the ATG.
+  ///
+  /// Markers are stored 1-based (`atg: 1001` is the 1001st nucleotide), while
+  /// matches are 0-based, so the marker nucleotide itself ends up at relative
+  /// position 0, the one before it at -1, the one after it at +1.
+  ///
+  /// `null` [marker] means the start of the sequence (offset 0); the result is
+  /// `null` when the gene has no such marker.
+  int? alignOffset(String? marker) {
+    if (marker == null) return 0;
+    final position = markers[marker];
+    return position == null ? null : position - 1;
+  }
+
   static final markersRegExp = RegExp(r";MARKERS (?<json>\{.*\})$");
   static final transcriptionRatesRegExp =
       RegExp(r";TRANSCRIPTION_RATES (?<json>\{.*\})$");

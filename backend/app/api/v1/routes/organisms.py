@@ -1,9 +1,12 @@
 import gzip
+import os
 import pathlib
+import tempfile
 import uuid
 import zipfile
 
 from fastapi import APIRouter, Depends, HTTPException
+from starlette.background import BackgroundTask
 from starlette.responses import FileResponse
 
 from app.api.v1.schemas.organism import OrganismResponse
@@ -109,21 +112,33 @@ async def export_organism(
     sequences_path = pathlib.Path(app_config.data_dir) / f"{organism.sequences_filename}.gz"
     metadata_path = pathlib.Path(app_config.data_dir) / f"{organism.metadata_filename}.gz"
 
-    zip_path = "input_data.zip"
-    with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as result_zip:
-        with gzip.open(sequences_path, "rb") as sequences_file:
-            decompressed = sequences_file.read()
-            result_zip.writestr(sequences_path.stem, decompressed)
+    # A file of its own for every request: a shared name would let concurrent
+    # exports overwrite each other (and hand one user another one's data).
+    handle, zip_path = tempfile.mkstemp(suffix=".zip", prefix="input_data_")
+    os.close(handle)
+    try:
+        with zipfile.ZipFile(
+            zip_path, "w", compression=zipfile.ZIP_DEFLATED
+        ) as result_zip:
+            with gzip.open(sequences_path, "rb") as sequences_file:
+                decompressed = sequences_file.read()
+                result_zip.writestr(sequences_path.stem, decompressed)
 
-        with gzip.open(metadata_path, "rb") as metadata_file:
-            decompressed = metadata_file.read()
-            result_zip.writestr(metadata_path.stem, decompressed)
+            with gzip.open(metadata_path, "rb") as metadata_file:
+                decompressed = metadata_file.read()
+                result_zip.writestr(metadata_path.stem, decompressed)
+    except Exception:
+        os.remove(zip_path)
+        raise
 
-        return FileResponse(
-            zip_path,
-            media_type="application/zip",
-            headers={"Content-Encoding": "zip"},
-        )
+    return FileResponse(
+        zip_path,
+        media_type="application/zip",
+        headers={"Content-Encoding": "zip"},
+        # the archive is deleted once it has been sent
+        background=BackgroundTask(os.remove, zip_path),
+    )
+
 
 def _has_group_access(organism: Organism, user: User | None) -> bool:
     organism_groups = [group.name for group in organism.groups]

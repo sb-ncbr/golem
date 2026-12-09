@@ -1,7 +1,7 @@
 import aiofiles, asyncio, uuid
 
 from sqlmodel.ext.asyncio.session import AsyncSession
-from starlette_admin import FileField
+from starlette_admin import FileField, StringField
 
 from fastapi import Request, UploadFile
 from starlette_admin.exceptions import FormValidationError
@@ -15,11 +15,19 @@ class OrganismAdminView(AdminViewBase):
     NAME_MIN_LENGTH = 3
     NAME_MAX_LENGTH = 128
     DESCRIPTION_MAX_LENGTH = 1024
+    TAXON_MAX_LENGTH = 128
+    TAXON_FIELDS = ("kingdom", "phylum", "tax_class", "tax_order", "family", "genus")
 
     model = Organism
     fields = [
         "name",
         "description",
+        StringField("kingdom", help_text="Taxonomy, used to filter organisms (optional)"),
+        StringField("phylum"),
+        StringField("tax_class", label="Class"),
+        StringField("tax_order", label="Order"),
+        StringField("family"),
+        StringField("genus", help_text="If empty, the first word of the name is used"),
         FileField(
             "sequences_file", label="FASTA File", required=True, accept=".fasta.gz"
         ),
@@ -58,8 +66,11 @@ class OrganismAdminView(AdminViewBase):
         sequences_file = data["sequences_file"][0]
         metadata_file = data["metadata_file"][0]
 
+        taxonomy = self._read_taxonomy(data)
+
         self._validate_name(name, errors)
         self._validate_description(description, errors)
+        self._validate_taxonomy(taxonomy, errors)
         self._validate_file(sequences_file, errors, "sequences_file")
         self._validate_file(metadata_file, errors, "metadata_file")
 
@@ -81,6 +92,7 @@ class OrganismAdminView(AdminViewBase):
             groups=groups,
             sequences_filename=sequence_filename,
             metadata_filename=metadata_filename,
+            **taxonomy,
         )
 
         session.add(organism)
@@ -101,12 +113,15 @@ class OrganismAdminView(AdminViewBase):
         metadata_file = data["metadata_file_edit"][0]
 
         organism = await session.get(Organism, pk)
+        taxonomy = self._read_taxonomy(data)
 
         if name != organism.name:
             self._validate_name(name, errors)
 
         if description != organism.description:
             self._validate_description(description, errors)
+
+        self._validate_taxonomy(taxonomy, errors)
 
         if errors:
             raise FormValidationError(errors)
@@ -125,11 +140,30 @@ class OrganismAdminView(AdminViewBase):
         organism.description = description
         organism.public = public
         organism.groups = groups
+        for field, value in taxonomy.items():
+            setattr(organism, field, value)
 
         await session.commit()
         await session.refresh(organism)
 
         return organism
+
+    @staticmethod
+    def _read_taxonomy(data: dict) -> dict[str, str | None]:
+        """Taxonomy fields from the form; blank values become ``None``."""
+        taxonomy: dict[str, str | None] = {}
+        for field in OrganismAdminView.TAXON_FIELDS:
+            value = (data.get(field) or "").strip()
+            taxonomy[field] = value or None
+        return taxonomy
+
+    @staticmethod
+    def _validate_taxonomy(taxonomy: dict[str, str | None], errors: dict[str, str]):
+        for field, value in taxonomy.items():
+            if value is not None and len(value) > OrganismAdminView.TAXON_MAX_LENGTH:
+                errors[field] = (
+                    f"Must be at most {OrganismAdminView.TAXON_MAX_LENGTH} characters long."
+                )
 
     @staticmethod
     async def _store_file(file: UploadFile) -> str:

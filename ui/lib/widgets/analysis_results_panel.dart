@@ -13,10 +13,13 @@ import 'package:geneweb/genes/gene_model.dart';
 import 'package:geneweb/genes/stage_selection.dart';
 import 'package:geneweb/output/distributions_export.dart';
 import 'package:geneweb/output/analysis_series_export.dart';
+import 'package:geneweb/output/series_sequence_export.dart';
 import 'package:geneweb/utilities/download.dart';
+import 'package:geneweb/widgets/analysis_details_panel.dart';
 import 'package:geneweb/widgets/distribution_view.dart';
 import 'package:geneweb/widgets/drill_down_view.dart';
 import 'package:geneweb/widgets/result_series_list.dart';
+import 'package:geneweb/widgets/sequence_export_dialog.dart';
 import 'package:provider/provider.dart';
 import 'package:collection/collection.dart';
 import 'package:sanitize_filename/sanitize_filename.dart';
@@ -46,6 +49,7 @@ class _AnalysisResultsPanelState extends State<AnalysisResultsPanel> {
   String? _selectedAnalysisName;
 
   double? _exportProgress;
+  double? _sequenceExportProgress;
   double? _inputExportProgress;
 
   late final _verticalAxisMinController = TextEditingController()
@@ -162,6 +166,17 @@ class _AnalysisResultsPanelState extends State<AnalysisResultsPanel> {
                             onPressed: () =>
                                 _handleExportSingleSeries(analysis),
                             child: const Text('Export this series')),
+                      if (_sequenceExportProgress != null)
+                        _ExportIndicator(
+                            exportProgress: _sequenceExportProgress)
+                      else
+                        Tooltip(
+                          message:
+                              'Sequences of the genes of this series with colored regions and highlighted motifs',
+                          child: TextButton(
+                              onPressed: () => _handleExportSequences(analysis),
+                              child: const Text('Export sequences…')),
+                        ),
                       TextButton(
                           onPressed: () => _handleAnalysisSelected(null),
                           child: const Text('Deselect')),
@@ -353,10 +368,13 @@ class _AnalysisResultsPanelState extends State<AnalysisResultsPanel> {
     );
   }
 
-  Row _buildGraphSettings() {
-    return Row(
-      mainAxisSize: MainAxisSize.max,
-      mainAxisAlignment: MainAxisAlignment.center,
+  Widget _buildGraphSettings() {
+    final colorMode =
+        context.select<GeneModel, SeriesColorMode>((model) => model.colorMode);
+    return Wrap(
+      alignment: WrapAlignment.center,
+      crossAxisAlignment: WrapCrossAlignment.center,
+      runSpacing: 8,
       children: [
         const Text('Show '),
         CupertinoSlidingSegmentedControl<bool>(
@@ -386,6 +404,16 @@ class _AnalysisResultsPanelState extends State<AnalysisResultsPanel> {
           },
           onValueChanged: _setAxis,
           groupValue: _customAxis,
+        ),
+        const SizedBox(width: 16),
+        const Text('Color by: '),
+        CupertinoSlidingSegmentedControl<SeriesColorMode>(
+          children: const {
+            SeriesColorMode.stage: Text('Stage'),
+            SeriesColorMode.motif: Text('Motif'),
+          },
+          onValueChanged: (value) => _model.setColorMode(value!),
+          groupValue: colorMode,
         ),
       ],
     );
@@ -432,6 +460,10 @@ class _AnalysisResultsPanelState extends State<AnalysisResultsPanel> {
   }
 
   Widget _buildAnalysisRowSettings(AnalysisSeries analysis) {
+    final colorMode =
+        context.select<GeneModel, SeriesColorMode>((model) => model.colorMode);
+    // when coloring by motif the color belongs to the motif, not to the series
+    final motifColoring = colorMode == SeriesColorMode.motif && !analysis.isVariant;
     return ListView(
       children: [
         CheckboxListTile(
@@ -439,9 +471,21 @@ class _AnalysisResultsPanelState extends State<AnalysisResultsPanel> {
             value: analysis.visible,
             onChanged: (value) => _handleSetVisibility(analysis, value)),
         ListTile(
-            title: const Text('Color'),
-            trailing: FaabulColorSample(color: analysis.color),
+            title: Text(motifColoring ? 'Motif color' : 'Color'),
+            subtitle: motifColoring
+                ? const Text(
+                    'Shared by all series of this motif, stages are shades of it')
+                : null,
+            trailing: FaabulColorSample(
+                color: motifColoring
+                    ? _model.motifColor(analysis.motif)
+                    : analysis.color),
             onTap: () => _handleSetColor(analysis)),
+        if (analysis.isVariant)
+          ListTile(
+              leading: const Icon(Icons.delete_outline),
+              title: const Text('Remove this curve'),
+              onTap: () => _model.removeAnalysis(analysis.name)),
         ListTile(
             title: const Text('Stroke'),
             trailing: CupertinoSlidingSegmentedControl<int>(
@@ -453,6 +497,11 @@ class _AnalysisResultsPanelState extends State<AnalysisResultsPanel> {
               onValueChanged: (value) => _handleSetStroke(analysis, value),
               groupValue: analysis.stroke,
             )),
+        AnalysisDetailsPanel(
+            key: ValueKey(analysis.name),
+            analysis: analysis,
+            allSeries: _model.analyses,
+            motifColor: _model.motifColor),
       ],
     );
   }
@@ -466,9 +515,17 @@ class _AnalysisResultsPanelState extends State<AnalysisResultsPanel> {
 
   Future<void> _handleSetColor(AnalysisSeries analysis) async {
     final model = GeneModel.of(context);
-    final color =
-        await showColorPickerDialog(context: context, selected: analysis.color);
-    _updateAnalysis(model, analysis.copyWith(color: color));
+    final byMotif =
+        model.colorMode == SeriesColorMode.motif && !analysis.isVariant;
+    final color = await showColorPickerDialog(
+        context: context,
+        selected: byMotif ? model.motifColor(analysis.motif) : analysis.color);
+    if (color == null) return;
+    if (byMotif) {
+      model.setMotifColor(analysis.motif, color);
+    } else {
+      _updateAnalysis(model, analysis.copyWith(color: color));
+    }
   }
 
   void _handleSetStroke(AnalysisSeries analysis, int? value) {
@@ -492,6 +549,26 @@ class _AnalysisResultsPanelState extends State<AnalysisResultsPanel> {
     if (data == null) return;
     debugPrint('Saving $filename (${data.length} bytes)');
     setState(() => _exportProgress = null);
+  }
+
+  Future<void> _handleExportSequences(AnalysisSeries analysis) async {
+    final options = await showSequenceExportDialog(context, analysis);
+    if (options == null || !mounted) return;
+    setState(() => _sequenceExportProgress = 0);
+    try {
+      final file = await SeriesSequenceExport(analysis).build(options,
+          onProgress: (progress) {
+        if (mounted) setState(() => _sequenceExportProgress = progress);
+      });
+      downloadFile(file.bytes, file.mimeType,
+          sanitizeFilename('${analysis.name}_sequences.${file.extension}'));
+    } catch (error) {
+      _scaffoldMessenger.showSnackBar(SnackBar(
+          content: Text('Unable to export sequences: $error'),
+          backgroundColor: Colors.red));
+    } finally {
+      if (mounted) setState(() => _sequenceExportProgress = null);
+    }
   }
 
   Future<void> _handleExportAllSeries(BuildContext context) async {

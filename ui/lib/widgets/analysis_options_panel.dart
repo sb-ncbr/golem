@@ -75,6 +75,7 @@ class _AnalysisOptionsPanelState extends State<AnalysisOptionsPanel> {
   Widget build(BuildContext context) {
     final isSignedIn = context.select<GeneModel, bool>((model) => model.isSignedIn);
     final markers = context.select<GeneModel, List<String>>((model) => model.alignMarkers);
+    final minLength = context.select<GeneModel, int?>((model) => model.minSequenceLength);
         
     markers.sort();
 
@@ -99,6 +100,7 @@ class _AnalysisOptionsPanelState extends State<AnalysisOptionsPanel> {
                     ],
                     onChanged: (value) {
                       setState(() => _alignMarker = value);
+                      _clampToMarkerLimit();
                       _handleChanged();
                     },
                     initialValue: _alignMarker,
@@ -112,7 +114,7 @@ class _AnalysisOptionsPanelState extends State<AnalysisOptionsPanel> {
                     controller: _minController,
                     decoration: InputDecoration(
                         labelText: 'Genomic interval Min [bp]',
-                        helperText: 'Relative to ${_alignMarker?.toUpperCase() ?? 'sequence start'}'),
+                        helperText: _intervalHelper),
                     keyboardType: TextInputType.number,
                     onChanged: (value) {
                       setState(() => _min = (int.tryParse(_minController.text) ?? 0));
@@ -121,6 +123,7 @@ class _AnalysisOptionsPanelState extends State<AnalysisOptionsPanel> {
                     validator: (value) {
                       final parsed = int.tryParse(_minController.text);
                       if (parsed == null || parsed >= _max) return 'Enter a number lower than $_max';
+                      if (_limit != null && parsed < -_limit!) return 'Minimum is -$_limit for $_markerName';
                       return null;
                     },
                   ),
@@ -131,7 +134,11 @@ class _AnalysisOptionsPanelState extends State<AnalysisOptionsPanel> {
                     controller: _maxController,
                     decoration: InputDecoration(
                         labelText: 'Genomic interval Max [bp]',
-                        helperText: 'Relative to ${_alignMarker?.toUpperCase() ?? 'sequence start'}'),
+                        helperText: _maxHelper(minLength),
+                        helperMaxLines: 4,
+                        helperStyle: _exceedsSequences(minLength)
+                            ? TextStyle(color: Theme.of(context).colorScheme.error)
+                            : null),
                     keyboardType: TextInputType.number,
                     onChanged: (value) {
                       setState(() => _max = (int.tryParse(_maxController.text) ?? 0));
@@ -140,6 +147,7 @@ class _AnalysisOptionsPanelState extends State<AnalysisOptionsPanel> {
                     validator: (value) {
                       final parsed = int.tryParse(_maxController.text);
                       if (parsed == null || parsed <= _min) return 'Enter a number greater than $_min';
+                      if (_limit != null && parsed > _limit!) return 'Maximum is $_limit for $_markerName';
                       return null;
                     },
                   ),
@@ -170,6 +178,43 @@ class _AnalysisOptionsPanelState extends State<AnalysisOptionsPanel> {
         ),
       ),
     );
+  }
+
+  /// Max distance from ATG/TSS (null when mapping to the sequence start).
+  int? get _limit => _alignMarker == null ? null : AnalysisOptions.maxMarkerDistance;
+
+  String get _markerName => _alignMarker?.toUpperCase() ?? 'sequence start';
+
+  /// Mapping to the sequence start has no fixed limit, but the sequences of
+  /// different genes may be of different lengths: beyond the shortest one,
+  /// fewer genes take part and the curve is no longer comparable.
+  bool _exceedsSequences(int? minLength) =>
+      _alignMarker == null && minLength != null && _max > minLength;
+
+  String _maxHelper(int? minLength) => _exceedsSequences(minLength)
+      ? 'The shortest sequence has $minLength bp. Beyond it fewer genes are compared, so the curve is not comparable along its whole length.'
+      : _intervalHelper;
+
+  String get _intervalHelper => _limit == null
+      ? 'Relative to $_markerName'
+      : 'Relative to $_markerName (limit ±$_limit bp)';
+
+  /// When switching to ATG/TSS, pull the interval into the allowed range.
+  void _clampToMarkerLimit() {
+    final limit = _limit;
+    if (limit == null) return;
+    var min = _min.clamp(-limit, limit);
+    var max = _max.clamp(-limit, limit);
+    if (min >= max) {
+      min = -limit;
+      max = limit;
+    }
+    setState(() {
+      _min = min;
+      _max = max;
+      _minController.text = '$_min';
+      _maxController.text = '$_max';
+    });
   }
 
   void _handleChanged() {
