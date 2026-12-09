@@ -2,15 +2,22 @@ import 'package:flutter/material.dart';
 import 'package:geneweb/analysis/analysis_series.dart';
 import 'package:geneweb/analysis/detail_analysis.dart';
 import 'package:geneweb/analysis/distribution.dart';
+import 'package:geneweb/analysis/motif_spacing.dart';
+import 'package:geneweb/models/motif.dart';
+import 'package:geneweb/widgets/motif_spacing_view.dart';
 
 /// Runs the detailed analysis of one series and tells about its progress.
 ///
 /// The calculation works in short slices (see `analyseDetails`), so the page
 /// stays usable and the progress can be shown.
 class _DetailsController extends ChangeNotifier {
-  _DetailsController(this.series);
+  _DetailsController(this.series, this.partners);
 
   final AnalysisSeries series;
+
+  /// Series of other motifs on the same genes - the distances between motifs
+  /// are measured against them (see `AnalysisSeries.comparablePartners`)
+  final List<AnalysisSeries> partners;
 
   /// 0 - 1
   double progress = 0;
@@ -19,10 +26,11 @@ class _DetailsController extends ChangeNotifier {
   String step = 'Starting';
 
   DetailAnalysis? details;
+  SpacingAnalysis? spacing;
   Object? error;
   bool _cancelled = false;
 
-  bool get running => details == null && error == null;
+  bool get running => (details == null || spacing == null) && error == null;
 
   Future<void> start() async {
     final distribution = series.distribution!;
@@ -36,7 +44,30 @@ class _DetailsController extends ChangeNotifier {
         maxDistance: distribution.max - distribution.min,
         onProgress: (value, description) {
           if (_cancelled) return;
-          progress = value;
+          progress = 0.4 * value;
+          step = description;
+          notifyListeners();
+        },
+        isCancelled: () => _cancelled,
+      );
+      if (_cancelled) return;
+
+      // distances between motifs: this series against itself and the others
+      SpacingSeries spacingSeries(AnalysisSeries s) => SpacingSeries(
+            key: s.name,
+            label: s.isVariant ? s.variantPattern! : s.motif.name,
+            results: s.result!,
+          );
+      final self = spacingSeries(series);
+      final spaced = await analyseSpacing(
+        reference: self,
+        targets: [self, for (final partner in partners) spacingSeries(partner)],
+        min: distribution.min,
+        max: distribution.max,
+        alignMarker: distribution.alignMarker,
+        onProgress: (value, description) {
+          if (_cancelled) return;
+          progress = 0.4 + 0.6 * value;
           step = description;
           notifyListeners();
         },
@@ -44,6 +75,7 @@ class _DetailsController extends ChangeNotifier {
       );
       if (_cancelled) return;
       details = result;
+      spacing = spaced;
     } catch (e) {
       if (_cancelled) return;
       error = e;
@@ -61,14 +93,26 @@ class _DetailsController extends ChangeNotifier {
 }
 
 /// Entry of the "Detailed analysis" of a series: peaks of the curve, number
-/// of motifs per gene and distances between motifs.
+/// of motifs per gene and distances between motifs (also to the other motifs
+/// of the analysis, when there are any).
 ///
 /// Nothing is calculated until it is opened for the first time; the result
 /// opens in a wide dialog.
 class AnalysisDetailsPanel extends StatefulWidget {
-  const AnalysisDetailsPanel({super.key, required this.analysis});
+  const AnalysisDetailsPanel({
+    super.key,
+    required this.analysis,
+    this.allSeries = const [],
+    this.motifColor,
+  });
 
   final AnalysisSeries analysis;
+
+  /// All series of the analysis: the other motifs the distances are measured to
+  final List<AnalysisSeries> allSeries;
+
+  /// Color of a motif (to tell the motifs apart in the plots)
+  final Color Function(Motif motif)? motifColor;
 
   @override
   State<AnalysisDetailsPanel> createState() => _AnalysisDetailsPanelState();
@@ -77,6 +121,32 @@ class AnalysisDetailsPanel extends StatefulWidget {
 class _AnalysisDetailsPanelState extends State<AnalysisDetailsPanel> {
   _DetailsController? _controller;
 
+  /// The matches the result was calculated from (by identity): changing a color
+  /// or hiding a series keeps them, running the analysis again replaces them
+  List<Object?> _signature = const [];
+
+  List<Object?> _signatureNow() => [
+        widget.analysis.result,
+        for (final series in widget.allSeries) series.result,
+      ];
+
+  @override
+  void didUpdateWidget(AnalysisDetailsPanel oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final controller = _controller;
+    if (controller == null) return;
+    final now = _signatureNow();
+    var same = now.length == _signature.length;
+    for (var i = 0; same && i < now.length; i++) {
+      same = identical(now[i], _signature[i]);
+    }
+    if (!same) {
+      // the series changed: the result is out of date, calculate it again
+      controller.cancel();
+      _controller = null;
+    }
+  }
+
   @override
   void dispose() {
     _controller?.dispose();
@@ -84,12 +154,22 @@ class _AnalysisDetailsPanelState extends State<AnalysisDetailsPanel> {
   }
 
   void _open() {
-    final controller =
-        _controller ??= (_DetailsController(widget.analysis)..start());
+    var controller = _controller;
+    if (controller == null) {
+      controller = _DetailsController(widget.analysis,
+          widget.analysis.comparablePartners(widget.allSeries))
+        ..start();
+      _controller = controller;
+      _signature = _signatureNow();
+    }
+    final opened = controller;
     showDialog<void>(
       context: context,
-      builder: (context) =>
-          _DetailsDialog(controller: controller, analysis: widget.analysis),
+      builder: (context) => _DetailsDialog(
+        controller: opened,
+        analysis: widget.analysis,
+        motifColor: widget.motifColor,
+      ),
     );
     setState(() {});
   }
@@ -126,10 +206,12 @@ class _AnalysisDetailsPanelState extends State<AnalysisDetailsPanel> {
 }
 
 class _DetailsDialog extends StatelessWidget {
-  const _DetailsDialog({required this.controller, required this.analysis});
+  const _DetailsDialog(
+      {required this.controller, required this.analysis, this.motifColor});
 
   final _DetailsController controller;
   final AnalysisSeries analysis;
+  final Color Function(Motif motif)? motifColor;
 
   @override
   Widget build(BuildContext context) {
@@ -172,12 +254,23 @@ class _DetailsDialog extends StatelessWidget {
                               color: Theme.of(context).colorScheme.error));
                     }
                     final details = controller.details;
-                    if (details == null) {
+                    final spacing = controller.spacing;
+                    if (details == null || spacing == null) {
                       return _Progress(controller: controller, analysis: analysis);
                     }
                     return SingleChildScrollView(
                       padding: const EdgeInsets.only(right: 8),
-                      child: _DetailsContent(analysis: analysis, details: details),
+                      child: _DetailsContent(
+                        analysis: analysis,
+                        details: details,
+                        spacing: spacing,
+                        // lines are told apart by motif, not by stage
+                        colors: {
+                          for (final series in [analysis, ...controller.partners])
+                            series.name:
+                                motifColor?.call(series.motif) ?? series.color,
+                        },
+                      ),
                     );
                   },
                 ),
@@ -228,10 +321,17 @@ class _Progress extends StatelessWidget {
 }
 
 class _DetailsContent extends StatelessWidget {
-  const _DetailsContent({required this.analysis, required this.details});
+  const _DetailsContent({
+    required this.analysis,
+    required this.details,
+    required this.spacing,
+    required this.colors,
+  });
 
   final AnalysisSeries analysis;
   final DetailAnalysis details;
+  final SpacingAnalysis spacing;
+  final Map<String, Color> colors;
 
   @override
   Widget build(BuildContext context) {
@@ -248,7 +348,7 @@ class _DetailsContent extends StatelessWidget {
             _Stat('Matches', '${distribution.totalCount}'),
             _Stat('Genes with the motif',
                 '${distribution.totalGenesWithMotifCount} of ${distribution.totalGenesCount}'),
-            _Stat('Median distance between motifs',
+            _Stat('Median distance between neighbouring motifs',
                 median == null ? '-' : '${median.round()} bp'),
             _Stat('Peaks found', '${details.peaks.length}'),
           ],
@@ -278,18 +378,16 @@ class _DetailsContent extends StatelessWidget {
               yTitle: 'genes'),
         ),
         _Section(
-          title: 'Distance between neighbouring motifs',
-          help: details.distances.pairs == 0
-              ? 'No gene has more than one motif.'
-              : '${details.distances.pairs} distances measured within genes, from the middle of '
-                  'one motif to the middle of the next one.',
-          child: details.distances.pairs == 0
-              ? const SizedBox.shrink()
-              : _BarHistogram(
-                  histogram: details.distances.histogram,
-                  color: analysis.color,
-                  xTitle: 'distance [bp]',
-                  yTitle: 'pairs of motifs'),
+          title: 'Distance between motifs',
+          help: 'For every ${spacing.referenceLabel} match: where do the matches of the '
+              'motifs below lie in the same gene, measured from the middle of one match to '
+              'the middle of the other? Positive distances are further along the sequence'
+              '${distribution.alignMarker == null ? '' : ', towards the ${distribution.alignMarker!.toUpperCase()}'}. '
+              'A peak means a preferred spacing. Dashed lines show what to expect if those '
+              'matches were spread evenly over the same genes - a rough baseline, not a '
+              'statistical test.',
+          child: MotifSpacingSection(
+              key: ObjectKey(spacing), spacing: spacing, colors: colors),
         ),
       ],
     );

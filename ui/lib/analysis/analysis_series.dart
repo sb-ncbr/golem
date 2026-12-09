@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:geneweb/analysis/analysis_result.dart';
 import 'package:geneweb/analysis/distribution.dart';
+import 'package:geneweb/analysis/motif_spacing.dart' show sameGeneSet;
 import 'package:geneweb/models/motif.dart';
 import 'package:geneweb/genes/gene.dart';
 import 'package:geneweb/genes/gene_list.dart';
@@ -227,6 +228,40 @@ class AnalysisSeries {
       result: results,
       distribution: distribution,
     );
+  }
+
+  /// The series of OTHER motifs whose matches can be put next to the matches of
+  /// this series (distances between motifs): the same stage, the same analysed
+  /// interval and exactly the same genes - otherwise the matches would not be
+  /// in the same sequences.
+  ///
+  /// At most one series per motif (series that differ only in the percentile
+  /// of a stage may share their genes), variant curves are left out. The
+  /// genes are compared, which takes a moment: call it once, not while
+  /// building widgets.
+  List<AnalysisSeries> comparablePartners(Iterable<AnalysisSeries> all) {
+    final mine = distribution;
+    if (mine == null) return const [];
+    final motifs = <String>{motif.id};
+    final partners = <AnalysisSeries>[];
+    for (final other in all) {
+      final theirs = other.distribution;
+      if (theirs == null ||
+          other.result == null ||
+          other.name == name ||
+          other.isVariant ||
+          other.stageKey != stageKey ||
+          theirs.min != mine.min ||
+          theirs.max != mine.max ||
+          theirs.alignMarker != mine.alignMarker ||
+          motifs.contains(other.motif.id)) {
+        continue;
+      }
+      if (!sameGeneSet(analysedGenes, other.analysedGenes)) continue;
+      motifs.add(other.motif.id);
+      partners.add(other);
+    }
+    return partners;
   }
 
   /// Get [result] as a map of geneId to list of [AnalysisResult] instead of a List.

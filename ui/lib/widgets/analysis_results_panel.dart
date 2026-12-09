@@ -498,7 +498,10 @@ class _AnalysisResultsPanelState extends State<AnalysisResultsPanel> {
               groupValue: analysis.stroke,
             )),
         AnalysisDetailsPanel(
-            key: ValueKey(analysis.name), analysis: analysis),
+            key: ValueKey(analysis.name),
+            analysis: analysis,
+            allSeries: _model.analyses,
+            motifColor: _model.motifColor),
       ],
     );
   }
